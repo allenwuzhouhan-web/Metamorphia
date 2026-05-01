@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(touch /Users/user/.claude/orchestrate/history.jsonl)",
+      "Read(//Users/user/.claude/orchestrate/**)"
+    ]
+  }
+}
