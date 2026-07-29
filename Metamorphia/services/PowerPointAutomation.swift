@@ -278,13 +278,14 @@ enum PowerPointExecutor {
         as type: T.Type,
         timeoutSeconds: TimeInterval
     ) async throws -> T {
-        guard let descriptor = try await AppleScriptHelper.execute(script, timeoutSeconds: timeoutSeconds),
-              let raw = descriptor.stringValue,
-              let data = raw.data(using: .utf8) else {
+        // Out-of-process: a deck capture can take many seconds, and running it
+        // through NSAppleScript would freeze the whole UI for that long.
+        let result = await AppleScriptHelper.runOutOfProcess(script, timeoutSeconds: timeoutSeconds)
+        guard let raw = result.output, let data = raw.data(using: .utf8) else {
             throw NSError(
                 domain: "PowerPointAutomation",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "PowerPoint did not return JSON output."]
+                userInfo: [NSLocalizedDescriptionKey: "PowerPoint did not return JSON output.\(result.errorOutput.map { " (\($0))" } ?? "")"]
             )
         }
         do {
@@ -299,12 +300,12 @@ enum PowerPointExecutor {
     }
 
     static func runText(_ script: String, timeoutSeconds: TimeInterval) async throws -> String {
-        guard let descriptor = try await AppleScriptHelper.execute(script, timeoutSeconds: timeoutSeconds),
-              let raw = descriptor.stringValue else {
+        let result = await AppleScriptHelper.runOutOfProcess(script, timeoutSeconds: timeoutSeconds)
+        guard let raw = result.output else {
             throw NSError(
                 domain: "PowerPointAutomation",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "PowerPoint did not return output."]
+                userInfo: [NSLocalizedDescriptionKey: "PowerPoint did not return output.\(result.errorOutput.map { " (\($0))" } ?? "")"]
             )
         }
         return raw

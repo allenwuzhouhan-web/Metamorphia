@@ -130,23 +130,49 @@ enum LocalCommandHelpers {
     }
 
     /// Same as `runAppleScript`, but preserves the AppleScript error text for UI diagnostics.
-    static func runAppleScriptDetailed(_ source: String) -> AppleScriptRunResult {
-        // NSAppleScript must run on the main thread (Carbon OSA engine). Detection
-        // calls this from background detached tasks, so hop to main to avoid nil
-        // results and OSA-engine corruption (EXC_BAD_ACCESS).
-        func work() -> AppleScriptRunResult {
-            var error: NSDictionary?
-            let script = NSAppleScript(source: source)
-            let result = script?.executeAndReturnError(&error)
-            if let err = error {
-                let message = appleScriptErrorMessage(err)
-                print("[LocalCmd] AppleScript error: \(message)")
-                return AppleScriptRunResult(output: nil, errorMessage: message)
-            }
-            return AppleScriptRunResult(output: result?.stringValue, errorMessage: nil)
+    ///
+    /// Runs OUT OF PROCESS via `osascript`. This used to hop to the main
+    /// thread with `DispatchQueue.main.sync` (NSAppleScript's Carbon OSA
+    /// engine is main-thread-only), which meant a bare "play" — matched from
+    /// a detached task — blocked the entire UI until Music.app answered, or
+    /// until it *launched* if it wasn't running. A subprocess has neither
+    /// constraint and is bounded by a real timeout.
+    static func runAppleScriptDetailed(_ source: String, timeoutSeconds: TimeInterval = 15) -> AppleScriptRunResult {
+        let process = Process()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        do {
+            try process.run()
+        } catch {
+            return AppleScriptRunResult(output: nil, errorMessage: error.localizedDescription)
         }
-        if Thread.isMainThread { return work() }
-        return DispatchQueue.main.sync(execute: work)
+
+        // Bound the wait without occupying the main thread.
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while process.isRunning && Date() < deadline {
+            usleep(20_000)
+        }
+        if process.isRunning {
+            process.terminate()
+            return AppleScriptRunResult(output: nil, errorMessage: "AppleScript timed out")
+        }
+
+        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
+        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+        if process.terminationStatus != 0 {
+            let message = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "AppleScript failed"
+            print("[LocalCmd] AppleScript error: \(message)")
+            return AppleScriptRunResult(output: nil, errorMessage: message)
+        }
+        let output = String(data: outData, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return AppleScriptRunResult(output: (output?.isEmpty == true) ? nil : output, errorMessage: nil)
     }
 
     private static func appleScriptErrorMessage(_ error: NSDictionary) -> String {

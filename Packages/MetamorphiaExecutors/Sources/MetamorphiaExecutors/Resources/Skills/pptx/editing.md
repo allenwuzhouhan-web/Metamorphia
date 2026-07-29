@@ -62,11 +62,20 @@ Formatting rules:
 - Add XML entities for smart quotes if needed: `&#x201C;`, `&#x201D;`, `&#x2018;`, `&#x2019;`.
 - Add `xml:space="preserve"` on text nodes with leading or trailing spaces.
 
-## Repacking
+## Repacking — the ORIGINAL file is the deliverable
+
+Never hand the user a second deck: repack to a temp path, QA it, then
+atomically replace the original. If the deck is open in PowerPoint, prefer
+the live copilot tools (`direct_edit`, rewrite/design) instead of this
+workflow; when you must use it, tell PowerPoint to close and reopen the
+document after the replace so the app shows the new bytes.
 
 ```bash
 cd /tmp/pptx-edit
-zip -qr /tmp/edited.pptx .
+zip -qr /tmp/pptx-edit-rebuilt.pptx .
+# content/visual QA on /tmp/pptx-edit-rebuilt.pptx, then:
+mv /tmp/pptx-edit-rebuilt.pptx "/path/to/original/input.pptx"
 ```
 
-Then run content and visual QA on `/tmp/edited.pptx`.
+Delete `/tmp/pptx-edit` afterward. An edit that leaves `/tmp/edited.pptx`
+or an "edited copy" next to the original is a failed edit.

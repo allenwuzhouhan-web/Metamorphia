@@ -28,12 +28,11 @@ public enum RichResultParser {
         if let event = parseEvent(in: trimmed) {
             return RichParseResult(content: .eventResult(event), displayText: trimmed)
         }
-        if let list = parseList(in: trimmed) {
-            return RichParseResult(content: .listResult(list), displayText: trimmed)
-        }
-        if let date = parseDate(in: trimmed) {
-            return RichParseResult(content: .dateResult(date), displayText: trimmed)
-        }
+        // List and date shapes are deliberately NOT promoted to cards any
+        // more: the reply bubble already carries the text, and the card
+        // below it duplicated the answer at twice the height (raw markdown
+        // asterisks included). Only marker-driven shapes (office payloads,
+        // events) and explicit tool cards earn chrome under a bubble.
         return nil
     }
 
@@ -910,8 +909,32 @@ public enum RichResultParser {
         )
         let ns = text as NSString
         let range = NSRange(location: 0, length: ns.length)
-        guard let match = detector?.matches(in: text, range: range).first,
-              let date = match.date else { return nil }
+        let matches = detector?.matches(in: text, range: range) ?? []
+
+        // NSDataDetector also matches bare deictic words ("today", "tonight",
+        // "now") in ordinary prose, which turned greetings like "How can I
+        // help you today?" into a full-width date card. Only promote a match
+        // that names a date part explicitly — a digit, a month, a weekday, or
+        // a named hour — and keep scanning past deictic matches so "Today is
+        // a holiday — the office reopens Monday, July 28" still yields the
+        // explicit one. Month/weekday names come from the current locale so
+        // localized replies keep their cards.
+        let symbols = DateFormatter()
+        var namedDateParts = ["noon", "midnight",
+                              "january", "february", "march", "april", "may",
+                              "june", "july", "august", "september", "october",
+                              "november", "december",
+                              "monday", "tuesday", "wednesday", "thursday",
+                              "friday", "saturday", "sunday"]
+        namedDateParts += symbols.monthSymbols.map { $0.lowercased() }
+        namedDateParts += symbols.weekdaySymbols.map { $0.lowercased() }
+
+        guard let match = matches.first(where: { candidate in
+            guard candidate.date != nil else { return false }
+            let matchedText = ns.substring(with: candidate.range).lowercased()
+            return matchedText.rangeOfCharacter(from: .decimalDigits) != nil ||
+                namedDateParts.contains { matchedText.contains($0) }
+        }), let date = match.date else { return nil }
 
         let formatter = DateFormatter()
         formatter.dateStyle = .full

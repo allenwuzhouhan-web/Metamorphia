@@ -116,6 +116,15 @@ public enum MetamorphiaExecutors {
         (MenuListTool(),          .screenPerception),
         (UndoStateTool(),         .screenPerception),
 
+        // Act on the page the user is looking at (their real browser), as
+        // opposed to the isolated automation browser behind the browser-use
+        // MCP server. First real occupants of `.browser`, which intent
+        // routing already selects for browse/form/login/checkout prompts.
+        (BrowserReadPageTool(),        .browser),
+        (BrowserClickElementTool(),    .browser),
+        (BrowserTypeInElementTool(),   .browser),
+        (EnableBrowserControlTool(),   .browser),
+
         // App control without an AppleScript roundtrip.
         (OpenAppTool(), .appControl),
         (QuitAppTool(), .appControl),

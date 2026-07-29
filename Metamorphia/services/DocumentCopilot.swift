@@ -344,7 +344,16 @@ enum DocumentCopilot {
         if presentationTerms.contains(where: { prompt.contains($0) }) {
             return .presentation
         }
-        let documentTerms = ["document", "word", "memo", "report", "proposal", "brief", "essay"]
+        // "docx"/"doc"/"file" included so phrasings like "audit my thesis.docx"
+        // hit the native route (which comments the ORIGINAL document) instead
+        // of falling through to the generic loop + office skill, which used
+        // to build a reviewed copy.
+        // "docx" catches "audit my thesis.docx". Deliberately NOT "file" or
+        // bare "doc": both appear constantly in prompts that have nothing to
+        // do with reviewing an open document ("save it to a file"), and a
+        // false match hijacks the whole turn.
+        let documentTerms = ["document", "word", "memo", "report", "proposal", "brief", "essay",
+                             "docx"]
         if documentTerms.contains(where: { prompt.contains($0) }) {
             return .document
         }
@@ -689,7 +698,7 @@ enum DocumentCopilot {
         }
 
         do {
-            let backupURL = try createBackup(for: document.fileURL)
+            _ = try createBackup(for: document.fileURL)
             try await enableWordTrackedChanges(appName: document.appName)
 
             var appliedCount = 0
@@ -716,7 +725,7 @@ enum DocumentCopilot {
             let skipped = failedCount == 0 ? "" : " \(failedCount) audit edit(s) need manual review."
             return DocumentActionOutcome(
                 success: true,
-                message: "Applied \(appliedCount) audit rewrite(s) in Word Review Mode for \(document.title). Backup: \(backupURL.lastPathComponent).\(skipped)"
+                message: "Applied \(appliedCount) audit rewrite(s) in Word Review Mode for \(document.title).\(skipped)"
             )
         } catch {
             return DocumentActionOutcome(
@@ -750,7 +759,7 @@ enum DocumentCopilot {
         }
 
         do {
-            let backupURL = try createBackup(for: document.fileURL)
+            _ = try createBackup(for: document.fileURL)
             let nativeResult = try writeNativeWordComments(
                 findings: actionableFindings,
                 to: document.fileURL
@@ -777,7 +786,7 @@ enum DocumentCopilot {
 
             return DocumentActionOutcome(
                 success: true,
-                message: "Inserted \(insertedCount) review comment(s) into \(document.title). Backup: \(backupURL.lastPathComponent).\(skippedNote)"
+                message: "Inserted \(insertedCount) review comment(s) into \(document.title).\(skippedNote)"
             )
         } catch {
             return DocumentActionOutcome(
@@ -876,7 +885,7 @@ enum DocumentCopilot {
 
         let commentText = buildCommentText(for: finding)
         do {
-            let backupURL = try createBackup(for: document.fileURL)
+            _ = try createBackup(for: document.fileURL)
             if document.kind == .document {
                 let nativeResult = try writeNativeWordComments(
                     findings: [finding],
@@ -898,7 +907,7 @@ enum DocumentCopilot {
             }
             return DocumentActionOutcome(
                 success: true,
-                message: "Inserted a comment for “\(finding.title)” in \(document.title). Backup: \(backupURL.lastPathComponent)"
+                message: "Inserted a comment for “\(finding.title)” in \(document.title)."
             )
         } catch {
             return DocumentActionOutcome(
@@ -932,14 +941,14 @@ enum DocumentCopilot {
         }
 
         do {
-            let backupURL = try createBackup(for: document.fileURL)
+            _ = try createBackup(for: document.fileURL)
             try await enableWordTrackedChanges(appName: document.appName)
             try await runFind(anchor: anchor, appName: document.appName)
             try await replaceCurrentSelection(with: revision, appName: document.appName)
             await revealReviewSurfaceIfPossible(for: document)
             return DocumentActionOutcome(
                 success: true,
-                message: "Applied the suggested rewrite for “\(finding.title)” in Word Review Mode. Backup: \(backupURL.lastPathComponent)"
+                message: "Applied the suggested rewrite for “\(finding.title)” in Word Review Mode."
             )
         } catch {
             return DocumentActionOutcome(
@@ -967,6 +976,14 @@ enum DocumentCopilot {
     }
 
     private static func createBackup(for fileURL: URL) throws -> URL {
+        // Rollback copies live in app support, NOT next to the original —
+        // an audit must never appear to spawn a second document in the
+        // user's folder. Capped so repeated audits don't grow unbounded.
+        let backupDir = URL.applicationSupportDirectory
+            .appendingPathComponent("Metamorphia", isDirectory: true)
+            .appendingPathComponent("DocumentBackups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
         let timestamp = backupTimestampFormatter.string(from: Date())
         let ext = fileURL.pathExtension
         let stem = fileURL.deletingPathExtension().lastPathComponent
@@ -976,9 +993,22 @@ enum DocumentCopilot {
         } else {
             backupName = "\(stem)-metamorphia-backup-\(timestamp).\(ext)"
         }
-        let backupURL = fileURL.deletingLastPathComponent().appendingPathComponent(backupName)
+        let backupURL = backupDir.appendingPathComponent(backupName)
         try FileManager.default.copyItem(at: fileURL, to: backupURL)
+        pruneBackups(in: backupDir, keep: 20)
         return backupURL
+    }
+
+    /// Keep only the newest `keep` backups. Names embed a sortable
+    /// yyyyMMdd-HHmmss timestamp, so lexicographic order is age order.
+    private static func pruneBackups(in directory: URL, keep: Int) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        ) else { return }
+        let sorted = entries.map(\.lastPathComponent).sorted(by: >)
+        for name in sorted.dropFirst(keep) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
     }
 
     private static let backupTimestampFormatter: DateFormatter = {

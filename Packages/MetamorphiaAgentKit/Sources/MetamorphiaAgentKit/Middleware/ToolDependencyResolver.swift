@@ -44,7 +44,6 @@ public final class ToolDependencyResolver: AgentMiddleware {
         "update_calendar_event": ["query_calendar_events"],
         "file_operation": ["find_files"],
         "batch_rename_files": ["find_files"],
-        "browser_task": ["search_web"],
         "open_url": ["search_web"],
         "notion_update_page": ["notion_search", "notion_read_page"],
         "notion_append_blocks": ["notion_search", "notion_read_page"],

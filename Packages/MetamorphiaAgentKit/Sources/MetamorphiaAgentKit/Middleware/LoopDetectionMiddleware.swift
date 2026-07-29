@@ -19,9 +19,32 @@ public final class LoopDetectionMiddleware: AgentMiddleware {
     /// Number of identical calls before force-stopping the loop.
     private let stopThreshold: Int
 
-    public init(warnThreshold: Int = 3, stopThreshold: Int = 5) {
+    /// Read-only polling verbs legitimately repeat with identical args many
+    /// times per healthy run (a browse cycle is navigate → get_state → act,
+    /// over and over). Suffix-matched so both native names and
+    /// `mcp__<server>__`-prefixed names hit. Genuine stuck loops still stop
+    /// — just later, and only for these verbs.
+    private let relaxedSuffixes: [String: (warn: Int, stop: Int)]
+
+    public init(
+        warnThreshold: Int = 3,
+        stopThreshold: Int = 5,
+        relaxedSuffixes: [String: (warn: Int, stop: Int)] = [
+            "browser_get_state": (warn: 10, stop: 20),
+            "browser_scroll": (warn: 8, stop: 15),
+        ]
+    ) {
         self.warnThreshold = warnThreshold
         self.stopThreshold = stopThreshold
+        self.relaxedSuffixes = relaxedSuffixes
+    }
+
+    /// Thresholds for a given tool name, honoring the relaxed table.
+    private func thresholds(for toolName: String) -> (warn: Int, stop: Int) {
+        for (suffix, limits) in relaxedSuffixes where toolName.hasSuffix(suffix) {
+            return limits
+        }
+        return (warn: warnThreshold, stop: stopThreshold)
     }
 
     // MARK: - Storage Keys
@@ -39,18 +62,20 @@ public final class LoopDetectionMiddleware: AgentMiddleware {
         var counts = ctx.storage[Self.countsKey] as? [String: Int] ?? [:]
         var warned = ctx.storage[Self.warnedKey] as? Set<String> ?? []
 
-        var maxCount = 0
-        var worstOffender = ""
-        var worstSignature = ""
+        // Thresholds are per-tool (see `relaxedSuffixes`), so breaches are
+        // evaluated per call rather than against one global max.
+        var stopBreach: (name: String, count: Int)?
+        var warnBreach: (name: String, signature: String, count: Int)?
 
         for call in toolCalls {
             let sig = Self.signature(call)
             counts[sig, default: 0] += 1
             let c = counts[sig, default: 0]
-            if c > maxCount {
-                maxCount = c
-                worstOffender = call.function.name
-                worstSignature = sig
+            let limits = thresholds(for: call.function.name)
+            if c >= limits.stop, c > (stopBreach?.count ?? 0) {
+                stopBreach = (call.function.name, c)
+            } else if c >= limits.warn, !warned.contains(sig), c > (warnBreach?.count ?? 0) {
+                warnBreach = (call.function.name, sig, c)
             }
         }
 
@@ -58,30 +83,28 @@ public final class LoopDetectionMiddleware: AgentMiddleware {
         ctx.storage[Self.warnedKey] = warned
 
         // Force stop — agent is hopelessly looping
-        if maxCount >= stopThreshold {
-            let reason = "Loop detected: \(worstOffender) called \(maxCount) times with same arguments. Stopping to prevent infinite loop."
+        if let breach = stopBreach {
+            let reason = "Loop detected: \(breach.name) called \(breach.count) times with same arguments. Stopping to prevent infinite loop."
             print("[Middleware/LoopDetection] STOP — \(reason)")
             ctx.trace?.append(TraceEntry(kind: .error(source: "LoopDetection", message: reason)))
             return .stop(reason: reason)
         }
 
-        // Warn — give the LLM a chance to self-correct
-        if maxCount >= warnThreshold && !worstSignature.isEmpty {
-            // Only warn once per signature to avoid spam
-            guard !warned.contains(worstSignature) else { return .continue }
-            warned.insert(worstSignature)
+        // Warn — give the LLM a chance to self-correct (once per signature)
+        if let breach = warnBreach {
+            warned.insert(breach.signature)
             ctx.storage[Self.warnedKey] = warned
 
             let warning = ChatMessage(
                 role: "user",
-                content: "You have called \(worstOffender) \(maxCount) times with the same arguments. " +
+                content: "You have called \(breach.name) \(breach.count) times with the same arguments. " +
                          "You appear to be stuck in a loop. Try a DIFFERENT approach — use a different tool, " +
                          "different arguments, or re-evaluate whether the task is already complete."
             )
-            print("[Middleware/LoopDetection] WARN — \(worstOffender) repeated \(maxCount)x")
+            print("[Middleware/LoopDetection] WARN — \(breach.name) repeated \(breach.count)x")
             ctx.trace?.append(TraceEntry(kind: .error(
                 source: "LoopDetection",
-                message: "Warning injected: \(worstOffender) repeated \(maxCount)x"
+                message: "Warning injected: \(breach.name) repeated \(breach.count)x"
             )))
             return .injectMessages([warning])
         }

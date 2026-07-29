@@ -92,6 +92,32 @@ public enum MCPAppCategory: String, CaseIterable, Sendable {
 public enum MCPServerCatalog {
 
     public static let entries: [MCPCatalogEntry] = [
+        MCPCatalogEntry(
+            id: "browseruse",
+            name: "Browser Use",
+            description: "Full browser automation: navigate, click, type, and extract data from websites in an isolated Playwright browser.",
+            icon: "globe",
+            category: .development,
+            transport: .stdio,
+            // command is resolved at provision time to an ABSOLUTE uvx path —
+            // the MCP child PATH is deliberately scrubbed and uv installs to
+            // ~/.local/bin by default. See BrowserUseServerProvisioner.
+            command: nil,
+            args: ["--from", "browser-use[cli]", "browser-use", "--mcp"],
+            url: nil,
+            credentials: [
+                MCPCredentialField(
+                    id: "ANTHROPIC_API_KEY",
+                    label: "Anthropic API Key",
+                    placeholder: "sk-ant-…  (auto-filled from your existing key)",
+                    isSecret: true,
+                    isHeader: false
+                )
+            ],
+            setupURL: "https://docs.browser-use.com",
+            setupInstructions: "Requires the uv tool (brew install uv). Metamorphia provisions the browser engine automatically on first use.",
+            requiresPython: true
+        ),
         // ── Notion ──────────────────────────────────────────────
         MCPCatalogEntry(
             id: "notion",

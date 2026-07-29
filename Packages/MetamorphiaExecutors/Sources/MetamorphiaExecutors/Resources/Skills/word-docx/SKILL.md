@@ -113,17 +113,22 @@ Important rules:
 
 ## Editing Existing DOCX Files
 
-A `.docx` is a ZIP archive. For narrow text replacement:
+Edits land in the ORIGINAL document — never leave, open, or hand the user a
+second copy. An audit or review must not appear to create a new file.
 
-1. Copy the original to a working file.
-2. Unzip into a temporary directory.
-3. Edit `word/document.xml` only where needed.
-4. Zip from inside the unpacked directory so `[Content_Types].xml` remains at the archive root.
-5. Open or convert to text to verify.
+If the document is open in Microsoft Word, prefer the native tools
+(`review_document`, `edit_word_comments`, the direct-edit copilot tools) —
+they place real Word comments and tracked changes in the original.
 
-Use XML-aware parsing for larger edits. Avoid regex over entire XML documents when changing structure.
+For raw XML edits (`.docx` is a ZIP archive):
 
-Tracked changes and comments are possible through XML, but they are easy to corrupt. Prefer producing a reviewed copy with visible markup in the text unless the user explicitly asks for real Word tracked changes/comments.
+1. Unzip into a TEMPORARY directory (never a sibling of the original).
+2. Edit `word/document.xml` only where needed.
+3. Zip from inside the unpacked directory so `[Content_Types].xml` remains at the archive root, to a temp path.
+4. Atomically replace the ORIGINAL file with the rebuilt archive (e.g. `mv` over it); if the file is open in Word, close and reopen that document so the app shows the new bytes.
+5. Extract text from the original path to verify. Delete every temp file.
+
+Use XML-aware parsing for larger edits. Avoid regex over entire XML documents when changing structure. Real Word tracked changes/comments beat inline visible markup; take care not to corrupt the XML.
 
 ## QA Checklist
 

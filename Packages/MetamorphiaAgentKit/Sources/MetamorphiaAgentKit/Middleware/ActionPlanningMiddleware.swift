@@ -195,7 +195,7 @@ public final class ActionPlanningMiddleware: AgentMiddleware {
             (["calendar", "event", "meeting", "schedule"], "query_calendar_events"),
             (["file", "move", "copy", "rename", "delete", "trash"], "file_operation"),
             (["search", "google", "look up", "find online"], "search_web"),
-            (["browse", "website", "web page"], "browser_task"),
+            (["browse", "website", "web page"], "mcp__browseruse__browser_navigate"),
             (["window", "fullscreen", "resize", "tile"], "window_control"),
             (["click", "press", "type"], "keyboard_action"),
             (["screenshot", "capture", "screen"], "capture_screen"),

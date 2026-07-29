@@ -3,9 +3,62 @@ import AppKit
 import MetamorphiaAgentKit
 
 /// Open a URL in the default browser.
+/// The browser Metamorphia opens pages in. Google Chrome is preferred over
+/// the system default (which is often Safari) because every browser-facing
+/// capability here — CDP DOM reads, click/type dispatch, the automation
+/// engine — is strongest on Chrome-family browsers. Falls back to the system
+/// default only when Chrome isn't installed.
+public enum PreferredBrowser {
+    public static let chromeBundleID = "com.google.Chrome"
+
+    public static var chromeURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeBundleID)
+    }
+
+    public static var isChromeInstalled: Bool { chromeURL != nil }
+
+    /// Apple domains that have a first-class native app. Forcing these into a
+    /// browser is exactly the "planned a route in Apple Maps… via Chrome"
+    /// failure: the native app is the better surface, Chrome preference is
+    /// about the WEB, not about Apple's own services.
+    private static let nativeHandlers: [String: String] = [
+        "maps.apple.com": "com.apple.Maps",
+        "music.apple.com": "com.apple.Music",
+        "podcasts.apple.com": "com.apple.podcasts",
+        "tv.apple.com": "com.apple.TV",
+    ]
+
+    /// Open `url`, in Chrome when available. Returns the app it landed in.
+    @MainActor
+    public static func open(_ url: URL) async -> String {
+        // Native app wins for Apple's own domains.
+        if let host = url.host?.lowercased(),
+           let bundleID = nativeHandlers[host],
+           let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            if (try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config)) != nil {
+                return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                    .flatMap { FileManager.default.displayName(atPath: $0.path) } ?? "the native app"
+            }
+        }
+        if let chrome = chromeURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            do {
+                _ = try await NSWorkspace.shared.open([url], withApplicationAt: chrome, configuration: config)
+                return "Google Chrome"
+            } catch {
+                // Fall through to the system handler below.
+            }
+        }
+        return NSWorkspace.shared.open(url) ? "the default browser" : ""
+    }
+}
+
 public struct OpenURLTool: ToolDefinition {
     public let name = "open_url"
-    public let description = "Open a URL in the user's default web browser."
+    public let description = "Open a URL in Google Chrome (Metamorphia's preferred browser; falls back to the system default browser only if Chrome is not installed)."
 
     public var parameters: [String: Any] {
         JSONSchema.object(properties: [
@@ -28,16 +81,17 @@ public struct OpenURLTool: ToolDefinition {
               scheme == "http" || scheme == "https" else {
             throw MetamorphiaError.invalidArguments("only http(s) URLs may be opened automatically: \(raw)")
         }
-        let opened = await MainActor.run { NSWorkspace.shared.open(url) }
-        guard opened else {
-            return "Error: NSWorkspace refused to open \(url.absoluteString) (no handler registered for this URL?)"
+        let target = await PreferredBrowser.open(url)
+        guard !target.isEmpty else {
+            return "Error: could not open \(url.absoluteString) (no browser registered for this URL?)"
         }
-        return "Opened \(url.absoluteString)"
+        return "Opened \(url.absoluteString) in \(target)"
     }
 }
 
 /// Fetch a URL's HTML and return the body text. Lightweight — for full browser
-/// automation use `browser_task` instead (lives in the deferred set).
+/// automation (clicking, forms, multi-step tasks) use the
+/// `mcp__browseruse__browser_*` tools instead.
 public struct FetchURLContentTool: ToolDefinition {
     public let name = "fetch_url_content"
     public let description = "Fetch a URL and return its HTML/text content (capped at 64KB). Use for reading articles, docs, or API responses."

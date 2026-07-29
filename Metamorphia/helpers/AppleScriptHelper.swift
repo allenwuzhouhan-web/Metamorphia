@@ -99,4 +99,62 @@ class AppleScriptHelper {
     class func executeVoid(_ scriptText: String) async throws {
         _ = try await execute(scriptText)
     }
+
+    /// Run a script OUT OF PROCESS via `/usr/bin/osascript`.
+    ///
+    /// `execute(_:)` above runs NSAppleScript inside `MainActor.run`, so the
+    /// main thread is blocked for the entire Apple Event round-trip — and the
+    /// timeout only abandons the *wait*, it can't unblock the run loop. For a
+    /// script that talks to a heavyweight app (PowerPoint, Music) that's
+    /// hundreds of milliseconds to tens of seconds of frozen UI. A subprocess
+    /// is genuinely cancellable and never touches the main thread.
+    ///
+    /// Returns nil on failure or timeout; `errorOutput` carries stderr for
+    /// callers that want to explain what went wrong.
+    @discardableResult
+    class func runOutOfProcess(
+        _ scriptText: String,
+        timeoutSeconds: TimeInterval = 30
+    ) async -> (output: String?, errorOutput: String?) {
+        await withCheckedContinuation { continuation in
+            let process = Process()
+            let stdout = Pipe()
+            let stderr = Pipe()
+            let lock = NSLock()
+            var didResume = false
+            func resumeOnce(_ value: (String?, String?)) {
+                lock.lock(); defer { lock.unlock() }
+                guard !didResume else { return }
+                didResume = true
+                continuation.resume(returning: value)
+            }
+
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", scriptText]
+            process.standardOutput = stdout
+            process.standardError = stderr
+            process.terminationHandler = { proc in
+                let out = String(
+                    data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8
+                )?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let err = String(
+                    data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8
+                )?.trimmingCharacters(in: .whitespacesAndNewlines)
+                resumeOnce(proc.terminationStatus == 0 ? (out, nil) : (nil, err))
+            }
+
+            do {
+                try process.run()
+            } catch {
+                resumeOnce((nil, error.localizedDescription))
+                return
+            }
+
+            Task.detached(priority: .userInitiated) {
+                try? await Task.sleep(nanoseconds: UInt64(max(timeoutSeconds, 0.1) * 1_000_000_000))
+                if process.isRunning { process.terminate() }
+                resumeOnce((nil, "timed out after \(Int(timeoutSeconds))s"))
+            }
+        }
+    }
 }

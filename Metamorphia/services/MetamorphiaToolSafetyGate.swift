@@ -59,6 +59,8 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
     /// covers the whole flow). Scripting/file/process tools below have an
     /// unbounded blast radius and are always `.critical`.
     private static let defaultCriticalTools: Set<String> = [
+        // Sends immediately to another human — always confirm.
+        "send_imessage",
         "run_shell_command",
         "run_applescript",
         "run_python",
@@ -105,6 +107,25 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
         "press",
         "invoke_menu",
         "click",
+        // Synthesize DOM events into the user's REAL browser — must never
+        // fall through to the `.safe` default. (`browser_read_page` and
+        // `browser_dom_capture` stay safe: read-only.)
+        "browser_click_element_css",
+        "browser_type_in_element",
+        // Quits and relaunches the user's browser — visible, confirm it.
+        "enable_browser_control",
+        // Apple-native writes: visible but reversible (a draft, a note, a
+        // reminder, a route). Reads — maps_search, contacts_search,
+        // list_reminders, spotlight_search — stay `.safe`.
+        "maps_directions",
+        "create_reminder",
+        "create_apple_note",
+        "compose_mail",
+        "run_apple_shortcut",
+        // Writes files out of the library / drives the Photos UI. Reads
+        // (photos_search, photos_find_text) stay `.safe`.
+        "photos_export",
+        "photos_open_in_app",
     ]
 
     /// Friendly display names for the confirmation dialog. Falls back to the

@@ -507,6 +507,7 @@
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Metamorphia uses your location to display accurate lock screen weather.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Metamorphia uses your location to display accurate lock screen weather.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Metamorphia searches your photo library so the assistant can find and export photos you ask for.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Metamorphia needs full access to your reminders to show and complete them from the lock screen and notch.";
 				INFOPLIST_KEY_NSRemindersUsageDescription = "Metamorphia needs Reminders access to show your reminders";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -581,6 +582,7 @@
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Metamorphia uses your location to display accurate lock screen weather.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Metamorphia uses your location to display accurate lock screen weather.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Metamorphia searches your photo library so the assistant can find and export photos you ask for.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Metamorphia needs full access to your reminders to show and complete them from the lock screen and notch.";
 				INFOPLIST_KEY_NSRemindersUsageDescription = "Metamorphia needs Reminders access to show your reminders";
 				LD_RUNPATH_SEARCH_PATHS = (

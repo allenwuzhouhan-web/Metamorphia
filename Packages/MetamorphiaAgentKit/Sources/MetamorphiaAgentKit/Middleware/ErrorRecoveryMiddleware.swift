@@ -39,13 +39,13 @@ public final class ErrorRecoveryMiddleware: AgentMiddleware {
 
     private static let alternatives: [String: [String]] = [
         "launch_app": ["run_applescript"],
-        "open_url": ["browser_task", "run_applescript"],
+        "open_url": ["mcp__browseruse__browser_navigate", "run_applescript"],
         "file_operation": ["run_script", "run_applescript"],
         "window_control": ["run_applescript"],
         "keyboard_action": ["run_applescript"],
         "find_files": ["run_script"],
-        "browser_task": ["run_script"],
-        "search_web": ["browser_task"],
+        "mcp__browseruse__browser_navigate": ["open_url", "search_web"],
+        "search_web": ["mcp__browseruse__browser_navigate", "fetch_url_content"],
         "create_calendar_event": ["run_applescript"],
         "query_calendar_events": ["run_applescript"],
     ]
@@ -84,7 +84,11 @@ public final class ErrorRecoveryMiddleware: AgentMiddleware {
         ("chrome not installed", .alternativeTool,
          "Chrome not available. Use Safari via run_applescript or open_url instead."),
         ("browser session", .prerequisite,
-         "Browser session expired or not started. Initialize a new browser_task session."),
+         "Browser session expired or not started. Call mcp__browseruse__browser_navigate to start a new one."),
+        ("playwright", .prerequisite,
+         "Browser engine components are missing. Tell the user to rerun browser setup (uvx browser-use install)."),
+        ("mcp server disconnected", .prerequisite,
+         "The browser engine restarted and all tabs are gone. Call mcp__browseruse__browser_navigate to start over from the last known URL."),
     ]
 
     // MARK: - Hooks

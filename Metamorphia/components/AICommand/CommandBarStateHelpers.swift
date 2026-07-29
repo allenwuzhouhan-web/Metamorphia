@@ -5,39 +5,6 @@ import SwiftUI
 /// them without duplicating switch statements.
 enum CommandBarStateHelpers {
 
-    /// SF Symbol name for the leading icon.
-    static func icon(for state: InputBarState) -> String {
-        switch state {
-        case .ready:                return "sparkle"
-        case .processing:           return "brain"
-        case .planning:             return "list.bullet.clipboard"
-        case .executing:            return "gearshape.2"
-        case .streaming:            return "text.bubble"
-        case .voiceListening:       return "mic.fill"
-        case .researchChoice:       return "magnifyingglass"
-        case .browserChoice:        return "globe"
-        case .purposeQuestion:      return "questionmark.circle"
-        case .thoughtRecall:        return "brain.fill"
-        case .result:               return "checkmark.circle.fill"
-        case .error:                return "xmark.circle.fill"
-        case .healthCard:           return "heart.circle.fill"
-        case .newsBriefing:         return "newspaper.fill"
-        case .coworkingSuggestion:  return "person.2.fill"
-        }
-    }
-
-    /// Accent color for the leading icon.
-    static func iconColor(for state: InputBarState) -> Color {
-        switch state {
-        case .result:           return .green
-        case .error:            return .red
-        case .voiceListening:   return .purple
-        case .thoughtRecall:    return .purple
-        case .healthCard:       return .teal
-        default:                return .accentColor
-        }
-    }
-
     /// Human-readable status label shown in the pill when the user is not
     /// actively editing. Empty string = "show placeholder / the TextField".
     ///
@@ -59,13 +26,10 @@ enum CommandBarStateHelpers {
                 return "Running \(name)… (\(step)/\(total))"
             }
             return "Running \(name)…"
-        case .streaming(let partial):
-            // The pill is a single-line, tail-truncated label; laying out the
-            // whole growing buffer here every token is O(n^2) on the main thread.
-            // Show only the most recent slice — the full response renders in the
-            // streaming transcript bubble.
-            if partial.isEmpty { return "Responding…" }
-            return partial.count > 200 ? String(partial.suffix(200)) : partial
+        case .streaming:
+            // The full response streams into the transcript bubble right
+            // below; echoing a truncated tail here doubled the same text.
+            return "Responding…"
         case .voiceListening(let partial):
             return partial.isEmpty ? "Listening…" : partial
         case .result:                   return ""

@@ -82,6 +82,10 @@ public enum MetamorphiaBootstrap {
     static var mcpManager: MCPServerManager?
     static var mcpRegistrar: MetamorphiaMCPRegistrar?
 
+    /// Browser-use engine lifecycle. Lazy — provisions nothing until the
+    /// first browser task.
+    static var browserUseProvisioner: BrowserUseServerProvisioner?
+
     /// M4: bridges RetraceRecallMiddleware's pre-fetch to RetraceSurface/QueryRank.
     /// Returns a <80-token formatted recall block for `query`, or nil.
     static var retraceRecallFetch: (@Sendable (String) async -> String?)?
@@ -214,6 +218,9 @@ public enum MetamorphiaBootstrap {
                 await mcpRegistrar.registerMCPTools(tools)
             }
         }
+        Self.browserUseProvisioner = BrowserUseServerProvisioner(
+            manager: mcpManager, registry: registry
+        )
 
         // 4a1. Let local matchers dispatch through the real tool registry so
         //      their side-effects go through the same path as LLM-driven calls.
@@ -227,6 +234,16 @@ public enum MetamorphiaBootstrap {
 
         // 4b. Register MetamorphiaExecutors tools (run_applescript, run_shell_command).
         MetamorphiaExecutors.register(into: registry)
+
+        // 4a3. Apple-native surfaces — Maps, Contacts, Reminders, Notes,
+        //      Mail, Messages, Shortcuts, Spotlight. These reach the real
+        //      macOS apps/frameworks instead of routing through a browser.
+        AppleNativeTools.register(into: registry)
+
+        // 4a4. Photo library — structured PhotoKit search, OCR text-in-image
+        //      search, export, and a hand-off to the Photos app's own
+        //      semantic index (the only place faces/scenes are queryable).
+        PhotosTools.register(into: registry)
 
         // 4b1. Memory tools — store_memory + recall_memory, backed by the
         //      FileMemoryStore constructed above. Must follow register(into:)
@@ -801,7 +818,209 @@ public enum MetamorphiaBootstrap {
         //     within one run-loop tick when a flag is toggled off. Without this,
         //     disabled surfaces persist until their next scheduled poll or wake.
         ContinuumKillSwitches.shared.start()
+
+#if DEBUG
+        runCalendarSelfTestIfRequested()
+        runPromptSelfTestIfRequested(viewModel: viewModel)
+        runBrowserSelfTestIfRequested()
+        runWatchedBrowserTaskIfRequested(viewModel: viewModel)
+        openCommandBarIfRequested()
+#endif
     }
+
+#if DEBUG
+    /// `--open-command-bar` just opens the command bar at launch, so a
+    /// headless check can exercise transcript rendering (the path that
+    /// crashed on a long, markdown-heavy reply).
+    private static func openCommandBarIfRequested() {
+        guard CommandLine.arguments.contains("--open-command-bar") else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            CommandBarCoordinator.shared.toggle()
+        }
+    }
+
+    /// `--watch-browser-task "<task>"` runs a task through the real browser
+    /// path in VISIBLE mode — the automation browser window opens and the
+    /// user watches the agent work, exactly as if they had typed the prompt
+    /// and pressed "Watch" on the choice card.
+    private static func runWatchedBrowserTaskIfRequested(viewModel: AICommandViewModel) {
+        let arguments = CommandLine.arguments
+        guard let flagIndex = arguments.firstIndex(of: "--watch-browser-task"),
+              arguments.count > flagIndex + 1 else { return }
+        let task = arguments[flagIndex + 1]
+
+        Task { @MainActor in
+            // Let the notch finish coming up before the run starts.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            CommandBarCoordinator.shared.toggle()
+            viewModel.submitBrowserTask(query: task, visible: true)
+        }
+    }
+#endif
+
+#if DEBUG
+    /// Headless verification hook: `--browser-selftest <url> <title-substring>`
+    /// provisions the browser-use engine and drives it through the real tool
+    /// registry (navigate → get_state → close), writing the outcome to
+    /// /tmp/metamorphia-browser-selftest.txt. Proves uv detection, install,
+    /// stdio connection, tool registration, and a live page load end to end.
+    private static func runBrowserSelfTestIfRequested() {
+        let arguments = CommandLine.arguments
+        guard let flagIndex = arguments.firstIndex(of: "--browser-selftest"),
+              arguments.count > flagIndex + 2 else { return }
+        let url = arguments[flagIndex + 1]
+        let expectedTitle = arguments[flagIndex + 2]
+
+        Task.detached(priority: .utility) {
+            var lines: [String] = ["url=\(url)", "expectedTitle=\(expectedTitle)"]
+            lines.append("uvx=\(BrowserUseServerProvisioner.detectUVX() ?? "NOT FOUND")")
+
+            guard let provisioner = await MetamorphiaBootstrap.browserUseProvisioner else {
+                Self.writeBrowserSelfTest(lines + ["provisioned=NO", "error=provisioner missing"])
+                return
+            }
+
+            let outcome = await provisioner.ensureProvisioned(visible: false)
+            if let failure = outcome.failureMessage {
+                Self.writeBrowserSelfTest(lines + ["provisioned=NO", "error=\(failure)"])
+                return
+            }
+            lines.append("provisioned=YES")
+
+            let tools = await provisioner.registeredToolNames()
+            lines.append("toolCount=\(tools.count)")
+
+            guard let registry = await MetamorphiaBootstrap.registry else {
+                Self.writeBrowserSelfTest(lines + ["error=registry missing"])
+                return
+            }
+            let prefix = BrowserUseServerProvisioner.toolPrefix
+            let navigate = (try? await registry.execute(
+                toolName: prefix + "browser_navigate",
+                arguments: "{\"url\": \"\(url)\"}"
+            )) ?? "NAVIGATE FAILED"
+            lines.append("navigate=\(navigate.prefix(160))")
+
+            // browser-use's state watchdog can transiently return "Expected at
+            // least one handler…" when polled immediately after a navigate on
+            // a fresh session. Retry a couple of times — exactly what the
+            // agent does naturally on a bad read.
+            var state = "GET_STATE FAILED"
+            var found = false
+            for attempt in 1...3 {
+                state = (try? await registry.execute(
+                    toolName: prefix + "browser_get_state",
+                    arguments: "{}"
+                )) ?? "GET_STATE FAILED"
+                found = state.localizedCaseInsensitiveContains(expectedTitle)
+                if found { lines.append("stateAttempts=\(attempt)"); break }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            lines.append("titleFound=\(found ? "YES" : "NO")")
+
+            _ = try? await registry.execute(
+                toolName: prefix + "browser_close_session", arguments: "{}"
+            )
+            lines.append("--- state ---")
+            lines.append(String(state.prefix(1200)))
+            Self.writeBrowserSelfTest(lines)
+            print("[BrowserSelfTest] titleFound=\(found)")
+        }
+    }
+
+    private nonisolated static func writeBrowserSelfTest(_ lines: [String]) {
+        try? lines.joined(separator: "\n").write(
+            toFile: "/tmp/metamorphia-browser-selftest.txt",
+            atomically: true, encoding: .utf8
+        )
+    }
+#endif
+
+#if DEBUG
+    /// Headless verification hook: `--prompt-selftest "question"` submits the
+    /// question through the real agent path (system prompt, middleware, LLM)
+    /// and writes the final turn's text plus format checks (word count,
+    /// LaTeX math presence) to /tmp/metamorphia-prompt-selftest.txt. This is
+    /// how a build proves the model actually follows the reply-style rules —
+    /// prompt wording can't be verified by compiling.
+    private static func runPromptSelfTestIfRequested(viewModel: AICommandViewModel) {
+        let arguments = CommandLine.arguments
+        guard let flagIndex = arguments.firstIndex(of: "--prompt-selftest"),
+              arguments.count > flagIndex + 1 else { return }
+        let prompt = arguments[flagIndex + 1]
+
+        Task { @MainActor in
+            await viewModel.submit(
+                prompt: prompt,
+                systemPrompt: AICommandViewModel.defaultSystemPrompt
+            )
+            let reply = viewModel.conversation.last?.result ?? "NO REPLY"
+            let words = reply.split(whereSeparator: \.isWhitespace).count
+            // Mirrors ResultMessageBody.hasRenderableMath — would this reply
+            // actually reach the LaTeX typesetting path?
+            let renderable = MathSpanScanner.split(reply).contains {
+                switch $0 {
+                case .text: return false
+                case .display: return true
+                case .inline(let body): return MathSpanScanner.looksLikeMath(body)
+                }
+            }
+            let report = """
+            words=\(words)
+            renderableMath=\(renderable ? "YES" : "NO")
+            --- reply ---
+            \(reply)
+            """
+            try? report.write(
+                toFile: "/tmp/metamorphia-prompt-selftest.txt",
+                atomically: true,
+                encoding: .utf8
+            )
+            print("[PromptSelfTest] words=\(words) renderableMath=\(renderable)")
+        }
+    }
+#endif
+
+#if DEBUG
+    /// Headless verification hook: `--calendar-selftest 2026-08-16 "Event
+    /// Title"` runs the agent's calendar tool for that single day and writes
+    /// the outcome to /tmp/metamorphia-calendar-selftest.txt. The app is
+    /// LSUIElement (no capturable UI), so this file is the only way an
+    /// automated build can prove calendar access works end to end —
+    /// including the first-use TCC prompt the query triggers.
+    private static func runCalendarSelfTestIfRequested() {
+        let arguments = CommandLine.arguments
+        guard let flagIndex = arguments.firstIndex(of: "--calendar-selftest"),
+              arguments.count > flagIndex + 2 else { return }
+        let date = arguments[flagIndex + 1]
+        let title = arguments[flagIndex + 2]
+
+        Task.detached(priority: .utility) {
+            let tool = ReadMetamorphiaCalendarTool()
+            let output: String
+            do {
+                output = try await tool.execute(arguments: "{\"date\": \"\(date)\", \"days\": 1}")
+            } catch {
+                output = "TOOL ERROR: \(error.localizedDescription)"
+            }
+            let found = output.localizedCaseInsensitiveContains(title)
+            let report = """
+            date=\(date)
+            title=\(title)
+            found=\(found ? "YES" : "NO")
+            --- tool output ---
+            \(output)
+            """
+            try? report.write(
+                toFile: "/tmp/metamorphia-calendar-selftest.txt",
+                atomically: true,
+                encoding: .utf8
+            )
+            print("[CalendarSelfTest] \(found ? "FOUND" : "NOT FOUND"): \(title) on \(date)")
+        }
+    }
+#endif
 
     // MARK: - Continuum entity back-fill
 

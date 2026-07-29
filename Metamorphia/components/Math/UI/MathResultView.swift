@@ -30,6 +30,8 @@ public struct MathResultView: View {
     }
 
     public var body: some View {
+        // Hugs its content horizontally — the chat bubble that hosts this
+        // view sizes to the rendered math, so no greedy max-width frames.
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
@@ -37,12 +39,10 @@ public struct MathResultView: View {
                     MathTextFlow(spans: spans, fontSize: fontSize, color: textColor)
                 case .display(let latex):
                     MathView(latex, display: true, fontSize: fontSize + 4, color: textColor)
-                        .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 2)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(message))
     }
@@ -99,7 +99,6 @@ private struct MathTextFlow: View {
                 token.view(fontSize: fontSize, color: color)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// One placeable item in the flow: a word (with a trailing space if the
@@ -200,8 +199,9 @@ private struct MathInlineLayout: Layout {
         }
         totalHeight += rowHeight
         maxRowWidth = max(maxRowWidth, x - spacing)
-        let width = maxWidth.isFinite ? maxWidth : max(maxRowWidth, 0)
-        return CGSize(width: width, height: totalHeight)
+        // Report the widest actual row, not the proposal, so a short math
+        // reply's bubble hugs its content.
+        return CGSize(width: max(maxRowWidth, 0), height: totalHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

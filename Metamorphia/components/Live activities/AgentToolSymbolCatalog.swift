@@ -14,6 +14,11 @@ enum AgentToolSymbolCatalog {
     /// Maps a raw agent tool name to an SF Symbol. Unknown tools fall back to
     /// `sparkle` (the generic "agent is doing something" glyph).
     static func symbol(for toolName: String) -> String {
+        // Prefix rule first: covers every mcp__browseruse__* tool and the
+        // native browser_* trio with one case.
+        if toolName.lowercased().contains("browser") {
+            return "globe"
+        }
         switch toolName.lowercased() {
         case "search_web", "web_search":
             return "magnifyingglass"

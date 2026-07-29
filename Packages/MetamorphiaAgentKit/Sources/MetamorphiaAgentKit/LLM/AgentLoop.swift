@@ -744,7 +744,9 @@ public actor AgentLoop {
 
         if lower.hasPrefix("[deep research]") { return .deep }
         if lower.hasPrefix("[browser visible]") || lower.hasPrefix("[browser background]") {
-            return .medium
+            // Real browser tasks cycle navigate → get_state → act many times;
+            // .medium's 30 iterations / $0.50 can't finish one.
+            return .complex
         }
 
         let complexIndicators = [
@@ -792,8 +794,21 @@ public actor AgentLoop {
         "open_url": "Opening URL", "open_url_in_safari": "Opening Safari",
         "search_web": "Searching", "dictionary_lookup": "Looking up",
         "music_play_song": "Playing", "music_pause": "Pausing",
-        "browser_task": "Browsing web", "browser_extract": "Extracting web data",
-        "browser_session": "Managing browser", "browser_screenshot": "Browser screenshot",
+        "mcp__browseruse__browser_navigate": "Browsing web",
+        "mcp__browseruse__browser_get_state": "Reading page",
+        "mcp__browseruse__browser_click": "Clicking",
+        "mcp__browseruse__browser_type": "Typing",
+        "mcp__browseruse__browser_scroll": "Scrolling page",
+        "mcp__browseruse__browser_go_back": "Going back",
+        "mcp__browseruse__browser_extract_content": "Extracting web data",
+        "mcp__browseruse__browser_list_tabs": "Listing tabs",
+        "mcp__browseruse__browser_switch_tab": "Switching tab",
+        "mcp__browseruse__browser_close_tab": "Closing tab",
+        "mcp__browseruse__browser_close_session": "Closing browser",
+        "mcp__browseruse__browser_close_all": "Closing browser",
+        "browser_click_element_css": "Clicking on page",
+        "browser_type_in_element": "Typing on page",
+        "browser_read_page": "Reading page",
         "notion_search": "Searching Notion", "notion_read_page": "Reading Notion page",
         "notion_create_page": "Creating Notion page", "notion_update_page": "Updating Notion page",
         "notion_append_blocks": "Writing to Notion", "notion_query_database": "Querying Notion DB",

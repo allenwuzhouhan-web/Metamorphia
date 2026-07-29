@@ -184,7 +184,6 @@ public final class ParallelExecutionPlanner: AgentMiddleware {
             "notion_append_blocks": ["notion_search"],
             "create_calendar_event": ["query_calendar_events"],
             "ffmpeg_edit_video": ["ffmpeg_probe"],
-            "browser_task": ["search_web"],
         ]
         if let deps = staticDeps[bName], deps.contains(aName) {
             return true

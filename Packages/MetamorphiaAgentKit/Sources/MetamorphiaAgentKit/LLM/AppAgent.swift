@@ -284,7 +284,9 @@ public enum AppAgent {
             data["last_read_content"] = String(result.prefix(1000))
         case "find_files":
             data["found_files"] = result
-        case "browser_extract", "browser_task":
+        case "mcp__browseruse__browser_extract_content",
+             "mcp__browseruse__browser_get_state",
+             "browser_read_page":
             data["browser_result"] = String(result.prefix(1500))
         case "capture_screen", "capture_window":
             data["last_screenshot_path"] = result

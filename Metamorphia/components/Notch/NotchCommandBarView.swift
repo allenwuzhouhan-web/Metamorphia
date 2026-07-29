@@ -6,10 +6,11 @@ import AppKit
 /// open/close, position, and shape come from `MetamorphiaWindow` +
 /// `MetamorphiaViewModel.open()/close()`.
 ///
-/// Visual language mirrors Siri: a dark translucent panel with one
-/// animated orb, the prompt field, and — when there's a response — a calm
-/// body below. No gradients, no dividers, no halos. State is carried by
-/// the orb alone so the panel never has to draw itself.
+/// Visual language mirrors Messages: one frosted input capsule (attach
+/// button, prompt field, mic, send) and — once there's a conversation —
+/// chat bubbles below. Starting fresh lives in the transcript's right-click
+/// menu (Clear Conversation). Mid-run state is carried by the status label
+/// and shimmer alone.
 ///
 /// Structural open/close motion is owned by the notch container. This view
 /// avoids a second entrance transform so command-bar summon uses the same
@@ -37,10 +38,10 @@ struct NotchCommandBarView: View {
     /// as its own event.
     private static let quickFade = Animation.easeOut(duration: 0.2)
 
-    /// Keeps the editable region clear of the notch's strong right-hand curve
-    /// without shrinking the row so aggressively that prompt text wraps far
-    /// earlier than the visible command bar edge.
-    private static let trailingSafeInset: CGFloat = 44
+    /// One tap on the send button starts exactly one run: latched until the
+    /// awaited `viewModel.submit` returns, closing the double-fire window
+    /// before the VM flips to `.processing`.
+    @State private var submitInFlight = false
 
     init(viewModel: AICommandViewModel) {
         self.viewModel = viewModel
@@ -52,8 +53,9 @@ struct NotchCommandBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Capsule and transcript share the same 18pt horizontal bounds
+            // so the bar's rounded corners line up with the bubbles below.
             inputRow
-                .padding(.trailing, Self.trailingSafeInset)
 
 #if canImport(MetamorphiaAgentKit)
             if !viewModel.slashSuggestions.isEmpty {
@@ -109,6 +111,14 @@ struct NotchCommandBarView: View {
             viewModel.checkArmedRecheckOnAppear()
             DispatchQueue.main.async {
                 inputFocused = true
+            }
+        }
+        // The prompt field is torn down in non-editable states; when an
+        // editable state returns (result, error, ready) the recreated
+        // NSTextView needs focus handed back explicitly.
+        .onChange(of: viewModel.inputBarState.animationPhase) { _, _ in
+            if isEditable(viewModel.inputBarState) {
+                DispatchQueue.main.async { inputFocused = true }
             }
         }
         .onExitCommand {
@@ -214,31 +224,18 @@ struct NotchCommandBarView: View {
 
     // MARK: - Input row
 
-    private var inputRow: some View {
-        HStack(alignment: .top, spacing: 12) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: CommandBarStateHelpers.icon(for: viewModel.inputBarState))
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(CommandBarStateHelpers.iconColor(for: viewModel.inputBarState))
-                    .animation(.spring(response: 0.3), value: viewModel.inputBarState.animationPhase)
+    /// Corner radius of the visible input capsule. At single-line height
+    /// (25pt text + 2×7pt padding) this reads as a true capsule; multiline
+    /// growth keeps the same continuous corners instead of ballooning.
+    private static let barCornerRadius: CGFloat = 20
 
-                if viewModel.currentAgent.id != AgentProfile.general.id {
-                    Circle()
-                        .fill(viewModel.currentAgent.color)
-                        .frame(width: 5, height: 5)
-                        .overlay(Circle().strokeBorder(Color.black.opacity(0.4), lineWidth: 0.5))
-                        .offset(x: 2, y: -2)
-                        .transition(.scale.combined(with: .opacity))
-                    }
-            }
-            .frame(width: 18, height: 18)
-            .padding(.top, 4)
+    private var inputRow: some View {
+        HStack(alignment: .top, spacing: 10) {
+            attachFilesButton
 
             // Hide the agent pill when the user hasn't switched off the
             // default General profile — the label adds visual noise and
-            // crowds the TextField on narrow notches. The state-icon dot
-            // (rendered above) already signals the active agent for any
-            // non-default selection.
+            // crowds the TextField on narrow notches.
             if viewModel.currentAgent.id != AgentProfile.general.id {
                 AgentPickerView(
                     activeAgent: viewModel.currentAgent,
@@ -329,32 +326,55 @@ struct NotchCommandBarView: View {
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // minHeight matches the editable field's single-line
+                    // height so the capsule doesn't jump between states,
+                    // and vertically centers the label against the buttons.
+                    .frame(maxWidth: .infinity, minHeight: 25, alignment: .leading)
                     .transition(.opacity)
             }
 
-            trailingControl
-                .padding(.top, 4)
+            trailingControls
                 .animation(Self.quickFade, value: viewModel.isProcessing)
-                .animation(Self.quickFade, value: viewModel.currentInput.isEmpty)
+                .animation(Self.quickFade, value: hasDraft)
         }
-        .background(
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(barBackdrop)
+        .overlay(
+            RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(isDragHovering ? 0.6 : 0), lineWidth: 1.5)
+                .animation(.easeOut(duration: 0.15), value: isDragHovering)
+        )
+        // A click anywhere on the capsule (padding, gaps between controls)
+        // lands in the prompt field — the visible bar should behave as one
+        // big text target. Buttons still win their own hit areas.
+        .contentShape(RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous))
+        .onTapGesture { inputFocused = true }
+        .onDrop(of: ["public.file-url"], isTargeted: $isDragHovering) { providers in
+            handleFileDrop(providers)
+        }
+    }
+
+    /// The capsule's frosted backdrop — what visually separates the bar
+    /// from the transcript below. Plain in-window fills (not a SwiftUI
+    /// Material: in this transparent notch window a material would sample
+    /// the wallpaper behind the window and punch a bright hole in the
+    /// black panel). Every layer uses the same continuous shape so no
+    /// corner peeks past another.
+    private var barBackdrop: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous)
+                .fill(Color.white.opacity(0.09))
             ShimmerOverlay(
                 isActive: CommandBarStateHelpers.isShimmering(viewModel.inputBarState),
                 colors: CommandBarStateHelpers.shimmerGradient(for: viewModel.inputBarState)
             )
-            .allowsHitTesting(false)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous))
             .opacity(0.35)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(isDragHovering ? 0.6 : 0), lineWidth: 1.5)
-                .animation(.easeOut(duration: 0.15), value: isDragHovering)
-        )
-        .onDrop(of: ["public.file-url"], isTargeted: $isDragHovering) { providers in
-            handleFileDrop(providers)
+            RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
         }
+        .allowsHitTesting(false)
     }
 
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -394,40 +414,130 @@ struct NotchCommandBarView: View {
         }
     }
 
+    private var hasDraft: Bool {
+        !viewModel.currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// True when the mic button should exist at all: the voice stack is
+    /// wired and the user has voice turned on in Settings. Without both,
+    /// showing a mic would promise a feature that silently no-ops.
+    private var voiceIsAvailable: Bool {
+#if canImport(MetamorphiaAgentKit)
+        viewModel.voiceController != nil && VoiceService.shared.isEnabled
+#else
+        false
+#endif
+    }
+
+    /// Leading attach button — opens the file picker and stages the
+    /// selection as attachments for the next prompt (same pipeline as
+    /// drag-and-drop onto the bar). Disabled mid-run because attachments
+    /// are consumed at submit time.
+    private var attachFilesButton: some View {
+        Button {
+            presentAttachPanel()
+        } label: {
+            Image(systemName: "doc.badge.plus")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.65))
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isProcessing)
+        .opacity(viewModel.isProcessing ? 0.3 : 1)
+        .help("Add files")
+    }
+
+    private func presentAttachPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.begin { [weak viewModel] response in
+            guard response == .OK, let viewModel, !panel.urls.isEmpty else { return }
+            viewModel.attachFiles(urls: panel.urls)
+        }
+    }
+
     @ViewBuilder
-    private var trailingControl: some View {
+    private var trailingControls: some View {
         if viewModel.isProcessing {
-            // Stop is the only mid-run affordance. Subtle glyph, no
-            // filled-circle chrome competing with the orb.
+            // Stop replaces mic + send for the whole run.
             Button {
                 Task { await viewModel.cancel() }
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 18, height: 18)
-                    .background(Circle().fill(Color.white.opacity(0.14)))
+                    .foregroundStyle(.black.opacity(0.85))
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(Color.white.opacity(0.92)))
             }
             .buttonStyle(.plain)
+            .help("Stop")
             .transition(.opacity)
-        } else if !viewModel.currentInput.isEmpty {
-            // Faint return glyph once there's text. Minimal disclosure
-            // that Return submits — no filled send button.
-            Image(systemName: "return")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.35))
-                .frame(width: 18, height: 18)
-                .transition(.opacity)
+        } else if isEditable(viewModel.inputBarState) {
+            // Mic + send exist only alongside the editable field. In the
+            // choice/voice states their targets are ambiguous (the draft is
+            // parked for the choice card, the mic is already live) — the
+            // cards and VoiceListeningRow carry their own controls.
+            HStack(spacing: 8) {
+                // Compose — fresh conversation. Editable states can't be
+                // .voiceListening, so no mic teardown is needed here.
+                Button {
+                    viewModel.clearConversation()
+                } label: {
+                    Image(systemName: "plus.bubble")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("New conversation")
+
+                if voiceIsAvailable {
+                    Button {
+#if canImport(MetamorphiaAgentKit)
+                        viewModel.activateVoice()
+#endif
+                    } label: {
+                        Image(systemName: "mic")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Voice input")
+                }
+
+                // Filled circle lights up once there's something to send.
+                Button(action: submit) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(hasDraft ? Color.black.opacity(0.85) : Color.white.opacity(0.35))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(hasDraft ? 0.92 : 0.12)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasDraft)
+                .help("Send")
+            }
+            .transition(.opacity)
         }
     }
 
     // MARK: - Helpers
 
     private func submit() {
+        guard !submitInFlight, isEditable(viewModel.inputBarState) else { return }
         let prompt = viewModel.currentInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
+        submitInFlight = true
         Task {
             await viewModel.submit(prompt: prompt, systemPrompt: systemPromptForContext())
+            submitInFlight = false
         }
     }
 

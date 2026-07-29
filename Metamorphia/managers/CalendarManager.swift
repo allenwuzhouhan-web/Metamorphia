@@ -214,6 +214,28 @@ class CalendarManager: ObservableObject {
         }
     }
 
+    /// Fresh EventKit fetch for an arbitrary window, for the agent's
+    /// calendar tool. Unlike `events` (a one-day cache for the calendar
+    /// tab's selected date), this queries the store directly, searches ALL
+    /// calendars regardless of the tab's selection filter, and requests
+    /// authorization on first use so the tool works before the user ever
+    /// opens Settings → Calendar. Returns nil when access is denied or
+    /// restricted.
+    func queryEvents(from start: Date, to end: Date) async -> [EventModel]? {
+        if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+            await checkCalendarAuthorization()
+        } else {
+            calendarAuthorizationStatus = EKEventStore.authorizationStatus(for: .event)
+        }
+        guard hasCalendarAccess else { return nil }
+
+        let service = calendarService
+        return await eventFetchLimiter.run {
+            // Empty calendar-id list = every calendar the grant covers.
+            await service.events(from: start, to: end, calendars: [])
+        }
+    }
+
     func updateSelectedCalendars() {
         switch Defaults[.calendarSelectionState] {
         case .all:

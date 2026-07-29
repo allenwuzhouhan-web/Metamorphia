@@ -87,8 +87,11 @@ public enum DocCreationGuard {
             return Self.guiDriverBlockMessage
         }
 
-        // 4. Block: browser sessions (web "research" loops).
-        if toolName == "browser_task" || toolName == "browser_extract" || toolName == "browser_session" {
+        // 4. Block: browser sessions (web "research" loops) — the isolated
+        // automation browser and the act-on-the-user's-page tools alike.
+        if toolName.hasPrefix("mcp__browseruse__")
+            || toolName == "browser_click_element_css"
+            || toolName == "browser_type_in_element" {
             return Self.researchBlockMessage
         }
 

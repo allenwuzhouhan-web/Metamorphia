@@ -24,8 +24,13 @@ import MetamorphiaAgentKit
 /// Priority:
 ///   Tier 1 — Five pattern matchers (timer, note, dictionary, web-nav, music).
 ///   Tier 2 — SmartCalculator (unit-aware math, zero API calls).
-///   Tier 3 — FormulaDatabase (formula/constant lookup, zero API calls).
 ///   Fall-through → caller sends to AgentLoop.
+///
+/// There used to be a Tier 3 — a 288-entry canned FormulaDatabase — but its
+/// Unicode plain-text answers bypassed both the reply-style rules and the
+/// LaTeX typesetting pipeline (the user saw un-rendered `√(b² − 4ac)` serif
+/// text). Formula questions now fall through to the LLM, which answers in
+/// `$...$` LaTeX that MathResultView typesets natively.
 ///
 /// The 40-word cap prevents runaway pasted text from clogging the matchers.
 public enum LocalCommandPipeline {
@@ -59,16 +64,6 @@ public enum LocalCommandPipeline {
         if let result = SmartCalculator.evaluate(normalized) {
             return LocalCommandHit(
                 matcherName: "smart_calculator",
-                message: result,
-                arguments: "query=\"\(normalized)\"",
-                elapsed: 0
-            )
-        }
-
-        // Tier 3 — FormulaDatabase.
-        if let result = FormulaDatabase.shared.lookup(normalized) {
-            return LocalCommandHit(
-                matcherName: "formula_database",
                 message: result,
                 arguments: "query=\"\(normalized)\"",
                 elapsed: 0

@@ -293,6 +293,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             deliverImmediately: true
         )
 
+        // Tear down MCP child processes (browser-use's Python server owns a
+        // headless Chromium). Without this they outlive the app and the next
+        // launch's browser session contends with the orphan for the same
+        // profile. Synchronous wait so the work completes before exit.
+        if let mcpManager = MetamorphiaBootstrap.mcpManager {
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                await mcpManager.shutdownAll()
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 3)
+        }
+
         // Cancel any pending window size updates
         windowSizeUpdateWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)

@@ -44,6 +44,28 @@ public actor MCPServerManager {
         public let url: String?
         public let headers: [String: String]?
 
+        /// Per-server override for the `tools/call` wait (seconds). Long-
+        /// running servers (browser automation) need more than the 30s
+        /// stdio default. Optional so existing configs decode unchanged.
+        public let toolTimeoutSeconds: Double?
+
+        /// Tool names to drop at discovery, before wrapping/registration.
+        /// Lets a server ship tools the app deliberately doesn't expose
+        /// (e.g. browser-use's inner autonomous agent).
+        public let toolDenylist: [String]?
+
+        /// Declare newline-delimited JSON up front for servers known not to
+        /// speak Content-Length framing. Without it the client probes with
+        /// framing, waits out the 8s timeout, then RESPAWNS the server —
+        /// which costs 8 seconds and leaks the first child process.
+        public let rawJSON: Bool?
+
+        /// Skip this server during `connectAll()` at launch. Servers that own
+        /// an expensive child process (a headless browser) are provisioned on
+        /// first use instead — auto-connecting at boot both wastes resources
+        /// and races whoever provisions them later.
+        public let lazy: Bool?
+
         public var effectiveTransport: TransportType {
             transport ?? .stdio
         }
@@ -55,7 +77,11 @@ public actor MCPServerManager {
             args: [String]? = nil,
             env: [String: String]? = nil,
             url: String? = nil,
-            headers: [String: String]? = nil
+            headers: [String: String]? = nil,
+            toolTimeoutSeconds: Double? = nil,
+            toolDenylist: [String]? = nil,
+            rawJSON: Bool? = nil,
+            lazy: Bool? = nil
         ) {
             self.name = name
             self.transport = transport
@@ -64,6 +90,10 @@ public actor MCPServerManager {
             self.env = env
             self.url = url
             self.headers = headers
+            self.toolTimeoutSeconds = toolTimeoutSeconds
+            self.toolDenylist = toolDenylist
+            self.rawJSON = rawJSON
+            self.lazy = lazy
         }
     }
 
@@ -104,6 +134,10 @@ public actor MCPServerManager {
         }
 
         for config in configs {
+            if config.lazy == true {
+                print("[MCP] \(config.name): lazy — skipping at launch")
+                continue
+            }
             await connectServer(config)
         }
 
@@ -197,6 +231,12 @@ public actor MCPServerManager {
                 return
             }
             let stdioClient = MCPClient(name: config.name)
+            if let timeout = config.toolTimeoutSeconds {
+                await stdioClient.setToolTimeout(timeout)
+            }
+            if config.rawJSON == true {
+                await stdioClient.useRawJSONFraming()
+            }
             do {
                 try await stdioClient.connect(command: command, args: args, env: config.env ?? [:])
             } catch {
@@ -249,7 +289,14 @@ public actor MCPServerManager {
         }
 
         do {
-            let tools = try await client.listTools()
+            var tools = try await client.listTools()
+            if let denylist = config.toolDenylist, !denylist.isEmpty {
+                let dropped = tools.filter { denylist.contains($0.name) }.map(\.name)
+                tools.removeAll { denylist.contains($0.name) }
+                if !dropped.isEmpty {
+                    print("[MCP] \(config.name): denylisted \(dropped.joined(separator: ", "))")
+                }
+            }
             let wrappers = tools.map { MCPToolWrapper(serverName: config.name, tool: $0, client: client) }
             clients[config.name] = client
             discoveredTools.append(contentsOf: wrappers)
@@ -375,7 +422,11 @@ public actor MCPServerManager {
             args: server.args,
             env: env.isEmpty ? nil : env,
             url: server.url,
-            headers: headers.isEmpty ? nil : headers
+            headers: headers.isEmpty ? nil : headers,
+            toolTimeoutSeconds: server.toolTimeoutSeconds,
+            toolDenylist: server.toolDenylist,
+            rawJSON: server.rawJSON,
+            lazy: server.lazy
         )
     }
 
@@ -402,7 +453,11 @@ public actor MCPServerManager {
             args: server.args,
             env: env.isEmpty ? nil : env,
             url: server.url,
-            headers: headers.isEmpty ? nil : headers
+            headers: headers.isEmpty ? nil : headers,
+            toolTimeoutSeconds: server.toolTimeoutSeconds,
+            toolDenylist: server.toolDenylist,
+            rawJSON: server.rawJSON,
+            lazy: server.lazy
         )
     }
 

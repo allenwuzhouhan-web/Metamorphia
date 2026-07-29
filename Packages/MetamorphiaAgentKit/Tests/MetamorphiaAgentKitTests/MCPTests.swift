@@ -162,11 +162,48 @@ final class MCPTests: XCTestCase {
 
     func testCatalogExposesExpectedServers() {
         let expected: Set<String> = [
+            "browseruse",
             "notion", "google-workspace", "github", "slack",
             "linear", "figma", "zoom", "spotify", "filesystem"
         ]
         let actual = Set(MCPServerCatalog.entries.map(\.id))
-        XCTAssertEqual(actual, expected, "catalog should cover all 9 curated servers")
+        XCTAssertEqual(actual, expected, "catalog should cover all curated servers")
+    }
+
+    /// browser-use is provisioned at runtime (absolute uvx path resolved by
+    /// BrowserUseServerProvisioner), so its catalog entry intentionally
+    /// carries no command.
+    func testBrowserUseCatalogEntryDefersCommandResolution() {
+        let entry = MCPServerCatalog.entry(for: "browseruse")
+        XCTAssertNotNil(entry)
+        XCTAssertNil(entry?.command)
+        XCTAssertEqual(entry?.transport, .stdio)
+        XCTAssertTrue(entry?.requiresPython == true)
+        XCTAssertEqual(entry?.args?.first, "--from")
+    }
+
+    func testServerConfigRoundTripsNewFields() throws {
+        let config = MCPServerManager.ServerConfig(
+            name: "browseruse", transport: .stdio, command: "/usr/bin/uvx",
+            args: ["--mcp"], env: ["K": "V"],
+            toolTimeoutSeconds: 120, toolDenylist: ["inner_agent"]
+        )
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(MCPServerManager.ServerConfig.self, from: data)
+        XCTAssertEqual(decoded.toolTimeoutSeconds, 120)
+        XCTAssertEqual(decoded.toolDenylist, ["inner_agent"])
+    }
+
+    /// Configs written before the timeout/denylist fields existed must still
+    /// decode — the app's mcp_servers.json is user-editable and long-lived.
+    func testLegacyServerConfigStillDecodes() throws {
+        let legacy = #"{"name":"filesystem","command":"npx","args":["-y","server"]}"#
+        let decoded = try JSONDecoder().decode(
+            MCPServerManager.ServerConfig.self, from: Data(legacy.utf8)
+        )
+        XCTAssertEqual(decoded.name, "filesystem")
+        XCTAssertNil(decoded.toolTimeoutSeconds)
+        XCTAssertNil(decoded.toolDenylist)
     }
 
     func testCatalogLookup() {

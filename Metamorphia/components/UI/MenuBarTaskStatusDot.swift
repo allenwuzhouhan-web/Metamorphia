@@ -33,10 +33,16 @@ final class MenuBarTaskStatusStore: ObservableObject {
     private init() {}
 
     func update(from inputBarState: InputBarState) {
-        status = MenuBarTaskStatus(inputBarState: inputBarState)
+        // @Published fires objectWillChange on every set, equal or not —
+        // and each fire re-renders the MenuBarExtra label and relayouts the
+        // status item. Only publish real transitions.
+        let next = MenuBarTaskStatus(inputBarState: inputBarState)
+        guard next != status else { return }
+        status = next
     }
 
     func updateResultSummary(_ summary: String?) {
+        guard summary != lastResultSummary else { return }
         lastResultSummary = summary
     }
 }

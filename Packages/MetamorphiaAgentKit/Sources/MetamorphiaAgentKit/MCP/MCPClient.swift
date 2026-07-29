@@ -23,6 +23,10 @@ public actor MCPClient: MCPTransport {
     /// preserves FIFO ordering that separately-spawned Tasks would not).
     private var readPump: Task<Void, Never>?
     private var readContinuation: AsyncStream<Data>.Continuation?
+    /// Bumped on every `startReading`. The pump's trailing disconnect callback
+    /// carries the generation it belongs to, so a torn-down reader can't tear
+    /// down the reader that REPLACED it (the raw-JSON framing restart in
+    /// `connect` swaps processes while the old pump is still winding down).
     /// Raw JSON-RPC (newline-delimited) mode instead of Content-Length framed.
     /// Locked once detected so auto-detection can't flip it mid-flight.
     private var rawJsonMode = false
@@ -37,6 +41,7 @@ public actor MCPClient: MCPTransport {
     private var rawScanInString = false
     private var rawScanEscaped = false
     private var rawScanOffset = 0
+    private var readerGeneration = 0
 
     // Reconnection state
     private var lastCommand: String?
@@ -103,8 +108,11 @@ public actor MCPClient: MCPTransport {
 
         proc.terminationHandler = { [weak self] terminatedProc in
             guard let self = self else { return }
+            let pid = terminatedProc.processIdentifier
             Task {
-                await self.handleProcessTermination(exitCode: terminatedProc.terminationStatus)
+                await self.handleProcessTermination(
+                    exitCode: terminatedProc.terminationStatus, pid: pid
+                )
             }
         }
 
@@ -120,8 +128,16 @@ public actor MCPClient: MCPTransport {
         let initResult: [String: Any]
         do {
             initResult = try await sendRequest("initialize", params: initParams, timeout: 8)
-        } catch let error where !rawJsonMode && (error is MCPError) {
-            // Framing timed out — server likely expects raw JSON. Restart in that mode.
+        } catch let error where error is MCPError {
+            // Framing timed out — server likely expects raw JSON. Restart in
+            // that mode. NOTE: the guard deliberately does NOT test
+            // `rawJsonMode`. A server that rejects Content-Length by replying
+            // with a raw JSON error notification (browser-use does exactly
+            // this) trips the reader's auto-detect, which sets and LOCKS
+            // rawJsonMode — while the pending Content-Length-framed
+            // `initialize` still never gets answered. Gating this recovery on
+            // `!rawJsonMode` made that class of server permanently
+            // unconnectable.
             #if DEBUG
             print("[MCP] \(serverName): Content-Length framing timed out, restarting in raw JSON mode")
             #endif
@@ -148,7 +164,12 @@ public actor MCPClient: MCPTransport {
 
             proc2.terminationHandler = { [weak self] terminatedProc in
                 guard let self = self else { return }
-                Task { await self.handleProcessTermination(exitCode: terminatedProc.terminationStatus) }
+                let pid = terminatedProc.processIdentifier
+                Task {
+                    await self.handleProcessTermination(
+                        exitCode: terminatedProc.terminationStatus, pid: pid
+                    )
+                }
             }
 
             startReading(on: stdoutPipe2.fileHandleForReading)
@@ -165,6 +186,29 @@ public actor MCPClient: MCPTransport {
         #if DEBUG
         print("[MCP] Connected to \(serverInfo)")
         #endif
+    }
+
+    /// Best-effort SIGTERM to every descendant of `pid`, deepest first.
+    /// Uses `pgrep -P` so no process outside our own spawn tree is touched.
+    private static func terminateDescendants(of pid: Int32) {
+        func children(of parent: Int32) -> [Int32] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            process.arguments = ["-P", String(parent)]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return [] }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (String(data: data, encoding: .utf8) ?? "")
+                .split(whereSeparator: \.isNewline)
+                .compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+        }
+        for child in children(of: pid) {
+            terminateDescendants(of: child)
+            kill(child, SIGTERM)
+        }
     }
 
     /// Build a minimal, allowlisted environment for an MCP child process.
@@ -195,6 +239,13 @@ public actor MCPClient: MCPTransport {
         stdoutHandle = nil
         stdin?.closeFile()
         stdin = nil
+        // Reap the whole child tree. We spawn through `/usr/bin/env`, and
+        // launchers like `uvx` exec a grandchild interpreter that does NOT
+        // die with its parent — that grandchild is what kept a headless
+        // Chromium alive after every disconnect.
+        if let pid = process?.processIdentifier {
+            Self.terminateDescendants(of: pid)
+        }
         process?.terminate()
         process = nil
         for (_, task) in timeoutTasks { task.cancel() }
@@ -219,6 +270,8 @@ public actor MCPClient: MCPTransport {
         rawScanInString = false
         rawScanEscaped = false
         rawScanOffset = 0
+        readerGeneration &+= 1
+        let generation = readerGeneration
         let (stream, continuation) = AsyncStream<Data>.makeStream()
         readContinuation = continuation
         handle.readabilityHandler = { fh in
@@ -233,7 +286,7 @@ public actor MCPClient: MCPTransport {
             for await data in stream {
                 await self?.handleData(data)
             }
-            await self?.handleDisconnect()
+            await self?.handleDisconnect(generation: generation)
         }
     }
 
@@ -261,11 +314,30 @@ public actor MCPClient: MCPTransport {
         }
     }
 
+    /// Per-server override for the `tools/call` wait. Browser-automation
+    /// servers legitimately hold a call open past the 30s default (page
+    /// loads, slow sites); set via `MCPServerManager.ServerConfig
+    /// .toolTimeoutSeconds` before `connect`.
+    private var toolCallTimeout: TimeInterval = 30
+
+    public func setToolTimeout(_ seconds: TimeInterval) {
+        toolCallTimeout = max(1, seconds)
+    }
+
+    /// Declare newline-delimited JSON BEFORE connecting, for servers known
+    /// not to speak Content-Length framing. Skips the probe-timeout-respawn
+    /// dance in `connect`, which costs 8 seconds and leaves the first child
+    /// process orphaned.
+    public func useRawJSONFraming() {
+        rawJsonMode = true
+        rawJsonModeLocked = true
+    }
+
     public func callTool(name: String, arguments: [String: Any]) async throws -> String {
         let result = try await sendRequest("tools/call", params: [
             "name": name,
             "arguments": arguments
-        ], timeout: 30)
+        ], timeout: toolCallTimeout)
 
         if let content = result["content"] as? [[String: Any]] {
             let texts = content.compactMap { block -> String? in
@@ -503,7 +575,8 @@ public actor MCPClient: MCPTransport {
         }
     }
 
-    private func handleDisconnect() {
+    private func handleDisconnect(generation: Int) {
+        guard generation == readerGeneration else { return }
         guard connected else { return }
         connected = false
         stopReading()
@@ -523,7 +596,12 @@ public actor MCPClient: MCPTransport {
 
     // MARK: - Process Termination & Reconnection
 
-    private func handleProcessTermination(exitCode: Int32) {
+    /// `pid` identifies WHICH process died. Without this check, the handler
+    /// of a process we deliberately replaced (the raw-JSON framing restart in
+    /// `connect`) fires late, tears down the live replacement's state, and
+    /// fails its pending `initialize` with `.disconnected`.
+    private func handleProcessTermination(exitCode: Int32, pid: Int32) {
+        guard let current = process, current.processIdentifier == pid else { return }
         let wasConnected = connected
         if connected {
             connected = false
@@ -586,7 +664,8 @@ public actor MCPClient: MCPTransport {
         }
 
         if connected {
-            handleDisconnect()
+            // Deliberate teardown of the CURRENT reader.
+            handleDisconnect(generation: readerGeneration)
         }
 
         if reconnectAttempts >= Self.maxReconnectAttempts {

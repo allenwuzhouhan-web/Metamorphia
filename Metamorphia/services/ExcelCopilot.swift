@@ -84,7 +84,12 @@ enum ExcelCopilot {
     static func prepareAnalysisRoute(prompt: String) async -> ExcelAnalysisPreparation {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, detectAnalysisIntent(prompt: trimmed) else { return .notExcelAnalysisIntent }
-        guard isExcelFrontmost || isExcelOpen else { return .notExcelAnalysisIntent }
+        // Frontmost ONLY (the notch is an accessory app, so Excel stays
+        // frontmost while the user types into the bar). Merely-running Excel
+        // used to qualify, which meant any prompt containing "describe" or
+        // "trend" froze the main thread on an AppleScript capture of a
+        // spreadsheet the user wasn't even looking at.
+        guard isExcelFrontmost else { return .notExcelAnalysisIntent }
 
         guard let table = await captureTable() else {
             return .failure("Open a workbook in Microsoft Excel and select a data range (or click any cell in your table), then ask again.")

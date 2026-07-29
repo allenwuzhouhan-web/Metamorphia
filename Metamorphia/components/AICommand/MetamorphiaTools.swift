@@ -260,22 +260,67 @@ public struct PickColorFromScreenTool: ToolDefinition {
 
 public struct ReadMetamorphiaCalendarTool: ToolDefinition {
     public let name = "read_metamorphia_calendar"
-    public let description = "Read upcoming calendar events from the user's calendars."
+    public let description = "Check the user's Apple Calendar: list events for a given date or date range across all their calendars. Defaults to the next 7 days when no date is given. Requests calendar permission on first use."
     public var parameters: [String: Any] {
         JSONSchema.object(properties: [
-            "for_today": JSONSchema.boolean(description: "If true, return today's events; otherwise return upcoming events"),
+            "date": JSONSchema.string(description: "Start date to check, formatted YYYY-MM-DD. Defaults to today."),
+            "days": JSONSchema.number(description: "How many days from the start date to include, 1-62. Defaults to 7 (use 1 to check a single day)."),
         ])
     }
     public init() {}
     public func execute(arguments: String) async throws -> String {
-        let summary: String = await MainActor.run {
-            let events = CalendarManager.shared.events
-            guard !events.isEmpty else { return "No upcoming events." }
-            return events.prefix(10).enumerated().map { idx, event in
-                "\(idx + 1). \(String(describing: event).prefix(120))"
-            }.joined(separator: "\n")
+        let args = (try? parseArguments(arguments)) ?? [:]
+        let calendar = Calendar.current
+
+        let windowStart: Date
+        if let dateString = args["date"] as? String, !dateString.isEmpty {
+            let parser = DateFormatter()
+            parser.dateFormat = "yyyy-MM-dd"
+            parser.timeZone = .current
+            guard let parsed = parser.date(from: dateString) else {
+                return "Could not parse date '\(dateString)' — pass it as YYYY-MM-DD."
+            }
+            windowStart = calendar.startOfDay(for: parsed)
+        } else {
+            windowStart = calendar.startOfDay(for: Date())
         }
-        return summary
+
+        let requestedDays = (args["days"] as? Int) ?? (args["days"] as? Double).map(Int.init) ?? 7
+        let dayCount = min(max(requestedDays, 1), 62)
+        guard let windowEnd = calendar.date(byAdding: .day, value: dayCount, to: windowStart) else {
+            return "Could not compute the date range."
+        }
+
+        let manager = await MainActor.run { CalendarManager.shared }
+        guard let events = await manager.queryEvents(from: windowStart, to: windowEnd) else {
+            return "Calendar access is not granted. Ask the user to allow it in System Settings → Privacy & Security → Calendars (or via Metamorphia Settings → Calendar), then try again."
+        }
+
+        let dayLabel = DateFormatter()
+        dayLabel.dateFormat = "EEE MMM d"
+        let timeLabel = DateFormatter()
+        timeLabel.dateFormat = "HH:mm"
+        let rangeText = dayCount == 1
+            ? dayLabel.string(from: windowStart)
+            : "\(dayLabel.string(from: windowStart)) – \(dayLabel.string(from: windowEnd.addingTimeInterval(-1)))"
+
+        guard !events.isEmpty else {
+            return "No events on \(rangeText)."
+        }
+
+        let lines = events.prefix(40).map { event -> String in
+            let day = dayLabel.string(from: event.start)
+            let time = event.isAllDay
+                ? "all day"
+                : "\(timeLabel.string(from: event.start))–\(timeLabel.string(from: event.end))"
+            var line = "• \(day) · \(time) · \(event.title) [\(event.calendar.title)]"
+            if let location = event.location, !location.isEmpty {
+                line += " @ \(location)"
+            }
+            return line
+        }
+        let overflow = events.count > 40 ? "\n…and \(events.count - 40) more." : ""
+        return "\(events.count) event(s) on \(rangeText):\n" + lines.joined(separator: "\n") + overflow
     }
 }
 
