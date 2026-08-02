@@ -129,8 +129,6 @@ public struct MapsSearchTool: ToolDefinition {
             return "Error: map search failed — \(error.localizedDescription)"
         }
 
-        guard !response.mapItems.isEmpty else { return "No places found for '\(query)'." }
-
         let lines = response.mapItems.prefix(limit).map { item -> String in
             let placemark = item.placemark
             var parts: [String] = [item.name ?? "Unnamed"]
@@ -142,7 +140,11 @@ public struct MapsSearchTool: ToolDefinition {
             parts.append(String(format: "%.4f,%.4f", coordinate.latitude, coordinate.longitude))
             return "• " + parts.joined(separator: " · ")
         }
-        return "\(response.mapItems.count) result(s) for '\(query)':\n" + lines.joined(separator: "\n")
+        return ToolResultScope(
+            searched: "Apple Maps for \"\(query)\"" + ((args["near"] as? String).map { " near \($0)" } ?? ""),
+            found: response.mapItems.count,
+            shown: lines.count
+        ).report(lines, empty: "No places found.")
     }
 }
 
@@ -185,8 +187,6 @@ public struct ContactsSearchTool: ToolDefinition {
         } catch {
             return "Error: contact lookup failed — \(error.localizedDescription)"
         }
-        guard !contacts.isEmpty else { return "No contacts matching '\(name)'." }
-
         let lines = contacts.prefix(10).map { contact -> String in
             var parts = ["\(contact.givenName) \(contact.familyName)".trimmingCharacters(in: .whitespaces)]
             if !contact.organizationName.isEmpty { parts.append(contact.organizationName) }
@@ -196,7 +196,11 @@ public struct ContactsSearchTool: ToolDefinition {
             if !emails.isEmpty { parts.append("email: " + emails.joined(separator: ", ")) }
             return "• " + parts.joined(separator: " · ")
         }
-        return lines.joined(separator: "\n")
+        return ToolResultScope(
+            searched: "Contacts for a name matching \"\(name)\"",
+            found: contacts.count,
+            shown: lines.count
+        ).report(lines, empty: "No contacts matched.")
     }
 }
 
@@ -301,8 +305,6 @@ public struct ListRemindersTool: ToolDefinition {
         let reminders: [EKReminder] = await withCheckedContinuation { continuation in
             store.fetchReminders(matching: predicate) { continuation.resume(returning: $0 ?? []) }
         }
-        guard !reminders.isEmpty else { return "No incomplete reminders." }
-
         let formatter = DateFormatter()
         formatter.dateFormat = "EEE MMM d HH:mm"
         let lines = reminders.prefix(limit).map { reminder -> String in
@@ -312,7 +314,12 @@ public struct ListRemindersTool: ToolDefinition {
             }
             return line
         }
-        return "\(reminders.count) incomplete reminder(s):\n" + lines.joined(separator: "\n")
+        return ToolResultScope(
+            searched: "every reminder list for incomplete reminders",
+            found: reminders.count,
+            shown: lines.count,
+            excluded: "completed reminders"
+        ).report(lines, empty: "No incomplete reminders.")
     }
 }
 
@@ -422,8 +429,12 @@ public struct ListAppleShortcutsTool: ToolDefinition {
     public func execute(arguments: String) async throws -> String {
         let output = try ShortcutsCLI.run(["list"])
         let names = output.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-        guard !names.isEmpty else { return "No shortcuts found in the Shortcuts app." }
-        return "\(names.count) shortcut(s):\n" + names.prefix(80).map { "• \($0)" }.joined(separator: "\n")
+        let lines = names.prefix(80).map { "• \($0)" }
+        return ToolResultScope(
+            searched: "the Shortcuts app",
+            found: names.count,
+            shown: lines.count
+        ).report(lines, empty: "No shortcuts found.")
     }
 }
 
@@ -519,9 +530,13 @@ public struct SpotlightSearchTool: ToolDefinition {
 
         let paths = (String(data: data, encoding: .utf8) ?? "")
             .split(separator: "\n").map(String.init)
-        guard !paths.isEmpty else { return "Spotlight found nothing for '\(query)'." }
-        return "\(paths.count) file(s) for '\(query)':\n"
-            + paths.prefix(limit).map { "• \($0)" }.joined(separator: "\n")
+        let lines = paths.prefix(limit).map { "• \($0)" }
+        return ToolResultScope(
+            searched: "Spotlight under \(NSHomeDirectory()) for \"\(query)\"",
+            found: paths.count,
+            shown: lines.count,
+            excluded: "anything outside the home folder, and anything Spotlight has not indexed"
+        ).report(lines, empty: "Spotlight found nothing.")
     }
 }
 

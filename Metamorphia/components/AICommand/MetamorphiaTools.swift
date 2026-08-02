@@ -260,23 +260,33 @@ public struct PickColorFromScreenTool: ToolDefinition {
 
 public struct ReadMetamorphiaCalendarTool: ToolDefinition {
     public let name = "read_metamorphia_calendar"
-    public let description = "Check the user's Apple Calendar: list events for a given date or date range across all their calendars. Defaults to the next 7 days when no date is given. Requests calendar permission on first use."
+    public let description = """
+    Check the user's Apple Calendar across all their calendars. Pass the range \
+    the user actually asked about: `end_date` for an explicit span ("in August" \
+    → date 2026-08-01, end_date 2026-08-31), or `days` for a rolling window. \
+    Both default to a 7-day window, which is NOT a month — if the user asked \
+    about a month, a quarter, or "the rest of the year", you must say so in the \
+    arguments or the answer will be wrong. The result opens with a SCOPE line \
+    stating exactly which dates were examined; never describe the events as \
+    covering more than that. Requests calendar permission on first use.
+    """
     public var parameters: [String: Any] {
         JSONSchema.object(properties: [
-            "date": JSONSchema.string(description: "Start date to check, formatted YYYY-MM-DD. Defaults to today."),
-            "days": JSONSchema.number(description: "How many days from the start date to include, 1-62. Defaults to 7 (use 1 to check a single day)."),
+            "date": JSONSchema.string(description: "First day to check, YYYY-MM-DD. Defaults to today."),
+            "end_date": JSONSchema.string(description: "Last day to check, YYYY-MM-DD, inclusive. Use this whenever the user names a period. Overrides `days`."),
+            "days": JSONSchema.number(description: "Rolling window length from `date`, 1–366. Defaults to 7. Ignored when `end_date` is given."),
         ])
     }
     public init() {}
     public func execute(arguments: String) async throws -> String {
         let args = (try? parseArguments(arguments)) ?? [:]
         let calendar = Calendar.current
+        let parser = DateFormatter()
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.timeZone = .current
 
         let windowStart: Date
         if let dateString = args["date"] as? String, !dateString.isEmpty {
-            let parser = DateFormatter()
-            parser.dateFormat = "yyyy-MM-dd"
-            parser.timeZone = .current
             guard let parsed = parser.date(from: dateString) else {
                 return "Could not parse date '\(dateString)' — pass it as YYYY-MM-DD."
             }
@@ -285,8 +295,27 @@ public struct ReadMetamorphiaCalendarTool: ToolDefinition {
             windowStart = calendar.startOfDay(for: Date())
         }
 
-        let requestedDays = (args["days"] as? Int) ?? (args["days"] as? Double).map(Int.init) ?? 7
-        let dayCount = min(max(requestedDays, 1), 62)
+        // `end_date` is inclusive and wins over `days`, so "in August" is one
+        // unambiguous call rather than a day count the model has to get right.
+        let dayCount: Int
+        if let endString = args["end_date"] as? String, !endString.isEmpty {
+            guard let parsedEnd = parser.date(from: endString) else {
+                return "Could not parse end_date '\(endString)' — pass it as YYYY-MM-DD."
+            }
+            let spanned = calendar.dateComponents(
+                [.day],
+                from: windowStart,
+                to: calendar.startOfDay(for: parsedEnd)
+            ).day ?? 0
+            guard spanned >= 0 else {
+                return "end_date must not fall before date."
+            }
+            dayCount = min(spanned + 1, 366)
+        } else {
+            let requestedDays = (args["days"] as? Int) ?? (args["days"] as? Double).map(Int.init) ?? 7
+            dayCount = min(max(requestedDays, 1), 366)
+        }
+
         guard let windowEnd = calendar.date(byAdding: .day, value: dayCount, to: windowStart) else {
             return "Could not compute the date range."
         }
@@ -300,15 +329,13 @@ public struct ReadMetamorphiaCalendarTool: ToolDefinition {
         dayLabel.dateFormat = "EEE MMM d"
         let timeLabel = DateFormatter()
         timeLabel.dateFormat = "HH:mm"
+        let lastDay = windowEnd.addingTimeInterval(-1)
         let rangeText = dayCount == 1
-            ? dayLabel.string(from: windowStart)
-            : "\(dayLabel.string(from: windowStart)) – \(dayLabel.string(from: windowEnd.addingTimeInterval(-1)))"
+            ? "\(parser.string(from: windowStart)) (1 day)"
+            : "\(parser.string(from: windowStart)) → \(parser.string(from: lastDay)) (\(dayCount) days)"
 
-        guard !events.isEmpty else {
-            return "No events on \(rangeText)."
-        }
-
-        let lines = events.prefix(40).map { event -> String in
+        let shown = 40
+        let lines = events.prefix(shown).map { event -> String in
             let day = dayLabel.string(from: event.start)
             let time = event.isAllDay
                 ? "all day"
@@ -319,8 +346,13 @@ public struct ReadMetamorphiaCalendarTool: ToolDefinition {
             }
             return line
         }
-        let overflow = events.count > 40 ? "\n…and \(events.count - 40) more." : ""
-        return "\(events.count) event(s) on \(rangeText):\n" + lines.joined(separator: "\n") + overflow
+
+        return ToolResultScope(
+            searched: "\(rangeText), all calendars",
+            found: events.count,
+            shown: lines.count,
+            excluded: "any date outside \(rangeText)"
+        ).report(lines, empty: "No events in this range.")
     }
 }
 

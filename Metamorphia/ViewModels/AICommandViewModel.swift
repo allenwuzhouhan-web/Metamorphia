@@ -291,6 +291,21 @@ public final class AICommandViewModel: ObservableObject {
         tools to fulfill the user's request. Be concise — the user sees \
         your reply in a compact bar.
 
+        ## Read the SCOPE line before you answer
+        - Bounded tool results open with a line starting `SCOPE —`. It says \
+        exactly what was examined and whether the list is complete. Read it \
+        before you write a word, every single time.
+        - Never claim more coverage than that line grants. If it says the \
+        calendar was searched 2026-08-02 → 2026-08-08, that is one week; you \
+        may not report it as "August", and you may not say "that's all I \
+        have" about a month you never looked at.
+        - `INCOMPLETE` means results were cut off. Call the tool again with a \
+        wider range or a higher limit, or say plainly that the list is \
+        partial. Never present a truncated list as the whole.
+        - Ask for the range the user asked about. "In August" means passing \
+        the whole of August in the arguments, not accepting a default window \
+        and hoping it covers enough.
+
         ## Fresh information
         - Do not answer time-sensitive facts from memory. If the user asks \
         for current/latest/recent/today/now facts, live office holders \
