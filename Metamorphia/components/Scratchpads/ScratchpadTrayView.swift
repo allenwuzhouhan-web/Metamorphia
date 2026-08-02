@@ -42,6 +42,11 @@ import SwiftUI
         }
         .padding(10)
         .background(trayBackground)
+        // If the view is torn down mid-drag (e.g. a hotkey switches tabs while
+        // tearing a tile out), `.onEnded` never fires — this balances the
+        // `onDragStateChange(true)` so the auto-close suppression token isn't
+        // left latched. Harmless no-op when no drag is in flight.
+        .onDisappear { onDragStateChange?(false) }
     }
 
     // MARK: Tile

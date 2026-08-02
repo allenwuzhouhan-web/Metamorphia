@@ -1018,6 +1018,22 @@ enum DocumentCopilot {
         return formatter
     }()
 
+    /// Runs a keystroke/`delay`-driven System Events script out-of-process via
+    /// `osascript`, the same way `runDetectionScript` already probes the
+    /// frontmost document. In-process NSAppleScript executes inside
+    /// `MainActor.run`, so every embedded `delay` and Apple Event round-trip
+    /// would otherwise block the whole UI for as long as the script runs.
+    private static func runScriptedInteraction(_ script: String, timeoutSeconds: TimeInterval = 20) async throws {
+        let result = await AppleScriptHelper.runOutOfProcess(script, timeoutSeconds: timeoutSeconds)
+        guard result.output != nil else {
+            throw NSError(
+                domain: "DocumentCopilot",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: result.errorOutput ?? "AppleScript did not complete."]
+            )
+        }
+    }
+
     private static func runFind(anchor: String, appName: String) async throws {
         let singleLineAnchor = normalizedAnchor(anchor)
         guard !singleLineAnchor.isEmpty else {
@@ -1047,7 +1063,7 @@ enum DocumentCopilot {
             end tell
         end tell
         """
-        try await AppleScriptHelper.executeVoid(script)
+        try await runScriptedInteraction(script)
     }
 
     private static func pasteText(_ text: String, intoCommentFor appName: String) async throws {
@@ -1082,7 +1098,7 @@ enum DocumentCopilot {
             end tell
         end tell
         """
-        try await AppleScriptHelper.executeVoid(script)
+        try await runScriptedInteraction(script)
     }
 
     private static func insertWordCommentText(_ text: String, appName: String) async throws {
@@ -1111,7 +1127,7 @@ enum DocumentCopilot {
             activate
         end tell
         """
-        _ = try? await AppleScriptHelper.executeVoid(activateScript)
+        _ = try? await runScriptedInteraction(activateScript)
 
         let reviewTabScript = """
         tell application "System Events"
@@ -1126,7 +1142,7 @@ enum DocumentCopilot {
             end tell
         end tell
         """
-        _ = try? await AppleScriptHelper.executeVoid(reviewTabScript)
+        _ = try? await runScriptedInteraction(reviewTabScript)
     }
 
     private static func replaceCurrentSelection(with text: String, appName: String) async throws {
@@ -1153,7 +1169,7 @@ enum DocumentCopilot {
             end tell
         end tell
         """
-        try await AppleScriptHelper.executeVoid(script)
+        try await runScriptedInteraction(script)
     }
 
     private static func enableWordTrackedChanges(appName: String) async throws {
@@ -1177,7 +1193,7 @@ enum DocumentCopilot {
             end tell
         end tell
         """
-        try await AppleScriptHelper.executeVoid(script)
+        try await runScriptedInteraction(script)
     }
 
     private static func normalizedAnchor(_ anchor: String) -> String {

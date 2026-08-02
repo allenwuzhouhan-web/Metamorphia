@@ -677,18 +677,16 @@ public enum MetamorphiaBootstrap {
         )
         Self.viewModel = viewModel
 
-        // 6a. Attach the view model back as all three sinks. The loop was
-        // built first because the view model needs a live reference to it;
-        // this is the closing edge of that cycle. Sinks are captured into
-        // each `submit(...)`'s detached Task at call time, so setting them
-        // before any user prompt fires is enough — no need to refactor the
-        // loop's lifecycle. Previously every sink was nil: tool pills,
-        // live status, and the agent tree never reached the UI even though
-        // the wiring code existed.
+        // 6a. Attach the view model back as progress + display sinks. The
+        // loop was built first because the view model needs a live reference
+        // to it; this is the closing edge of that cycle. Sinks are captured
+        // into each `submit(...)`'s detached Task at call time, so setting
+        // them before any user prompt fires is enough — no need to refactor
+        // the loop's lifecycle. No tree sink: nothing in the UI renders the
+        // agent tree since the bubble redesign dropped it.
         Task {
             await loop.setProgressSink(viewModel)
             await loop.setDisplayStateSink(viewModel)
-            await loop.setTreeSink(viewModel)
         }
 
         // M4: Memory Card receipts — flash a featherweight notch confirmation

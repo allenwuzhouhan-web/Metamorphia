@@ -187,21 +187,25 @@ final class ShelfStateViewModel: ObservableObject {
     func cleanupInvalidItems() {
         Task { [weak self] in
             guard let self else { return }
-            var keep: [ShelfItem] = []
+            // Record which ids are invalid rather than rebuilding the whole
+            // list from this snapshot: `await bookmark.validate()` is a
+            // suspension point (can be seconds on a stale network-volume
+            // bookmark) during which add()/remove() can mutate `self.items`.
+            // Removing only the invalid ids from the CURRENT list below keeps
+            // any interleaved mutation instead of clobbering it.
+            var invalidIDs: Set<ShelfItem.ID> = []
             for item in self.items {
-                switch item.kind {
-                case .file(let data):
-                    let bookmark = Bookmark(data: data)
-                    if await bookmark.validate() {
-                        keep.append(item)
-                    } else {
-                        item.cleanupStoredData()
-                    }
-                default:
-                    keep.append(item)
+                guard case .file(let data) = item.kind else { continue }
+                let bookmark = Bookmark(data: data)
+                if !(await bookmark.validate()) {
+                    invalidIDs.insert(item.id)
+                    item.cleanupStoredData()
                 }
             }
-            await MainActor.run { self.items = keep }
+            guard !invalidIDs.isEmpty else { return }
+            await MainActor.run {
+                self.items.removeAll { invalidIDs.contains($0.id) }
+            }
         }
     }
 

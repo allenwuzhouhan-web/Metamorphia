@@ -21,6 +21,10 @@ import Defaults
 
 // Graph data protocol for unified interface
 protocol GraphData {
+    /// Locale-independent identity. `title` is localized display text —
+    /// switching behavior on it broke every card whose translation differs
+    /// from the English literal (Memory/Network/Disk in ko, ru, zh-Hans).
+    var kind: ProcessRankingType { get }
     var title: String { get }
     var color: Color { get }
     var icon: String { get }
@@ -34,6 +38,7 @@ enum GraphType {
 
 // Single value graph data
 struct SingleGraphData: GraphData {
+    let kind: ProcessRankingType
     let title: String
     let value: String
     let data: [Double]
@@ -44,6 +49,7 @@ struct SingleGraphData: GraphData {
 
 // Dual value graph data (for network/disk)
 struct DualGraphData: GraphData {
+    let kind: ProcessRankingType
     let title: String
     let positiveValue: String
     let negativeValue: String
@@ -82,6 +88,7 @@ struct NotchStatsView: View {
 
         if showCpuGraph {
             graphs.append(SingleGraphData(
+                kind: .cpu,
                 title: String(localized: "CPU"),
                 value: statsManager.cpuUsageString,
                 data: statsManager.cpuHistory,
@@ -92,6 +99,7 @@ struct NotchStatsView: View {
 
         if showMemoryGraph {
             graphs.append(SingleGraphData(
+                kind: .memory,
                 title: String(localized: "Memory"),
                 value: statsManager.memoryUsageString,
                 data: statsManager.memoryHistory,
@@ -102,6 +110,7 @@ struct NotchStatsView: View {
 
         if showGpuGraph {
             graphs.append(SingleGraphData(
+                kind: .gpu,
                 title: String(localized: "GPU"),
                 value: statsManager.gpuUsageString,
                 data: statsManager.gpuHistory,
@@ -112,6 +121,7 @@ struct NotchStatsView: View {
 
         if showNetworkGraph {
             graphs.append(DualGraphData(
+                kind: .network,
                 title: String(localized: "Network"),
                 positiveValue: "↓" + statsManager.networkDownloadString,
                 negativeValue: "↑" + statsManager.networkUploadString,
@@ -126,6 +136,7 @@ struct NotchStatsView: View {
 
         if showDiskGraph {
             graphs.append(DualGraphData(
+                kind: .disk,
                 title: String(localized: "Disk"),
                 positiveValue: String(localized: "R ") + statsManager.diskReadString,
                 negativeValue: String(localized: "W ") + statsManager.diskWriteString,
@@ -214,16 +225,16 @@ struct NotchStatsView: View {
                 RankedProcessPopover(
                     rankingType: rankingType,
                     onHoverChange: { hovering in
-                        switch graphData.title {
-                        case "CPU":
+                        switch graphData.kind {
+                        case .cpu:
                             isHoveringCPUPopover = hovering
-                        case "Memory":
+                        case .memory:
                             isHoveringMemoryPopover = hovering
-                        case "GPU":
+                        case .gpu:
                             isHoveringGPUPopover = hovering
-                        case "Network":
+                        case .network:
                             isHoveringNetworkPopover = hovering
-                        case "Disk":
+                        case .disk:
                             isHoveringDiskPopover = hovering
                         default:
                             break
@@ -231,16 +242,16 @@ struct NotchStatsView: View {
                     }
                 )
                 .onDisappear {
-                    switch graphData.title {
-                    case "CPU":
+                    switch graphData.kind {
+                    case .cpu:
                         isHoveringCPUPopover = false
-                    case "Memory":
+                    case .memory:
                         isHoveringMemoryPopover = false
-                    case "GPU":
+                    case .gpu:
                         isHoveringGPUPopover = false
-                    case "Network":
+                    case .network:
                         isHoveringNetworkPopover = false
-                    case "Disk":
+                    case .disk:
                         isHoveringDiskPopover = false
                     default:
                         break
@@ -264,16 +275,16 @@ struct NotchStatsView: View {
     }
 
     private func handleGraphClick(for graphData: GraphData) {
-        switch graphData.title {
-        case "CPU":
+        switch graphData.kind {
+        case .cpu:
             showingCPUPopover = true
-        case "Memory":
+        case .memory:
             showingMemoryPopover = true
-        case "GPU":
+        case .gpu:
             showingGPUPopover = true
-        case "Network":
+        case .network:
             showingNetworkPopover = true
-        case "Disk":
+        case .disk:
             showingDiskPopover = true
         default:
             break
@@ -281,16 +292,16 @@ struct NotchStatsView: View {
     }
 
     private func bindingForGraph(_ graphData: GraphData) -> Binding<Bool> {
-        switch graphData.title {
-        case "CPU":
+        switch graphData.kind {
+        case .cpu:
             return $showingCPUPopover
-        case "Memory":
+        case .memory:
             return $showingMemoryPopover
-        case "GPU":
+        case .gpu:
             return $showingGPUPopover
-        case "Network":
+        case .network:
             return $showingNetworkPopover
-        case "Disk":
+        case .disk:
             return $showingDiskPopover
         default:
             return .constant(false)
@@ -298,16 +309,16 @@ struct NotchStatsView: View {
     }
 
     private func rankingTypeForGraph(_ graphData: GraphData) -> ProcessRankingType? {
-        switch graphData.title {
-        case "CPU":
+        switch graphData.kind {
+        case .cpu:
             return .cpu
-        case "Memory":
+        case .memory:
             return .memory
-        case "GPU":
+        case .gpu:
             return .gpu
-        case "Network":
+        case .network:
             return .network
-        case "Disk":
+        case .disk:
             return .disk
         default:
             return nil
@@ -494,14 +505,12 @@ struct UnifiedStatsCard: View {
             }
             .frame(height: 36) // Match boring.notch exactly - reduced from 50
             
-            // Click hint - shown for graphs that open popovers
-            if ["CPU", "Memory", "GPU", "Network", "Disk"].contains(graphData.title) {
-                Text("Click for details")
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.75))
-                    .opacity(isHovered ? 1.0 : 0.0)
-                    .animation(.easeInOut(duration: 0.2), value: isHovered)
-            }
+            // Click hint - every ranking kind opens a process popover
+            Text("Click for details")
+                .font(.caption2)
+                .foregroundStyle(Color.white.opacity(0.75))
+                .opacity(isHovered ? 1.0 : 0.0)
+                .animation(.easeInOut(duration: 0.2), value: isHovered)
         }
         .padding(8) // Match boring.notch padding - reduced from 10
         .background(

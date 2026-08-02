@@ -181,6 +181,12 @@ public actor FileContentExtractor {
             let newLen = max(2_000, currentLen / 2)
             let newText = String(current.extractedText.prefix(newLen))
                 + "\n\n[... truncated to \(newLen) characters to fit total cap]"
+            // The truncation suffix (~50 chars) can make the rebuilt text as long
+            // as — or longer than — the text it's replacing once a file nears the
+            // 2K floor, which would keep `total` from ever decreasing. Since the
+            // longest file is picked every pass, once IT stops shrinking no file
+            // can shrink further, so bail instead of spinning on the main actor.
+            guard newText.count < currentLen else { break }
             working[idx] = CommandBarAttachedFile(
                 id: current.id, url: current.url, name: current.name,
                 ext: current.ext, extractedText: newText,

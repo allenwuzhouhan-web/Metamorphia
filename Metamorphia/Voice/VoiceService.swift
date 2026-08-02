@@ -96,6 +96,12 @@ final class VoiceService: ObservableObject {
     private var framesAboveThreshold = 0
     private let vadThreshold: Float = -35.0
     private let framesNeededToTrigger = 4
+    // Guards `speechDetectionRequest`, `vadCooldown`, and
+    // `framesAboveThreshold`: the CoreAudio IO thread's tap block reads/
+    // writes them on every buffer while the main thread resets them from
+    // session start/teardown. Without this, `speechDetectionRequest` can be
+    // read on the audio thread the instant the main thread nils it out.
+    private let vadStateLock = NSLock()
 
     private init() {
         speechRecognizer = SFSpeechRecognizer(locale: Locale.current)
@@ -132,6 +138,15 @@ final class VoiceService: ObservableObject {
     }
 
     /// Activate voice mode on demand (hotkey or menu).
+    ///
+    /// `@MainActor`-pinned: this class deliberately isn't isolated (see the
+    /// header comment), so a plain nonisolated `async func` here would run
+    /// its entire body — including the `tearDownBackgroundVAD()` call below,
+    /// which invalidates `vadSessionTimer` and stops/detaches the audio
+    /// engine — on the cooperative-pool thread that a caller's `Task`
+    /// resumes on, racing the main-thread state this method (and its
+    /// callers) otherwise assume is single-threaded.
+    @MainActor
     func activate() async {
         guard state == .idle || state == .backgroundListening else { return }
 
@@ -216,7 +231,13 @@ final class VoiceService: ObservableObject {
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self = self else { return }
             self.processBackgroundAudioBuffer(buffer)
-            self.speechDetectionRequest?.append(buffer)
+            // Snapshot under the lock rather than optional-chaining directly
+            // off `self.speechDetectionRequest` — the main thread can nil it
+            // out (tearDownSpeechDetection) between the load and the append.
+            self.vadStateLock.lock()
+            let request = self.speechDetectionRequest
+            self.vadStateLock.unlock()
+            request?.append(buffer)
         }
 
         engine.prepare()
@@ -231,8 +252,10 @@ final class VoiceService: ObservableObject {
         backgroundEngine = engine
         isBackgroundActive = true
         state = .backgroundListening
+        vadStateLock.lock()
         framesAboveThreshold = 0
         vadCooldown = false
+        vadStateLock.unlock()
         print("[Voice] Background VAD started — listening for speech activity")
     }
 
@@ -247,8 +270,10 @@ final class VoiceService: ObservableObject {
         }
         backgroundEngine = nil
         isBackgroundActive = false
+        vadStateLock.lock()
         framesAboveThreshold = 0
         vadCooldown = false
+        vadStateLock.unlock()
     }
 
     private func processBackgroundAudioBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -260,29 +285,39 @@ final class VoiceService: ObservableObject {
         vDSP_measqv(channelData, 1, &rms, vDSP_Length(frameCount))
         let power = rms > 0 ? 10 * log10(rms) : -160.0
 
+        vadStateLock.lock()
+        var shouldCheckSpeech = false
         if power > vadThreshold {
             framesAboveThreshold += 1
             if framesAboveThreshold >= framesNeededToTrigger && !vadCooldown {
                 framesAboveThreshold = 0
-                DispatchQueue.main.async { [weak self] in
-                    self?.onSpeechActivityDetected()
-                }
+                shouldCheckSpeech = true
             }
         } else {
             framesAboveThreshold = max(0, framesAboveThreshold - 1)
+        }
+        vadStateLock.unlock()
+
+        if shouldCheckSpeech {
+            DispatchQueue.main.async { [weak self] in
+                self?.onSpeechActivityDetected()
+            }
         }
     }
 
     private func onSpeechActivityDetected() {
         guard isBackgroundActive, state == .backgroundListening else { return }
         guard speechDetectionTask == nil else { return }
-        vadCooldown = true
 
         print("[Voice] Speech activity detected — starting recognition check")
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = false
+
+        vadStateLock.lock()
+        vadCooldown = true
         speechDetectionRequest = request
+        vadStateLock.unlock()
 
         guard backgroundEngine != nil else { return }
 
@@ -335,7 +370,13 @@ final class VoiceService: ObservableObject {
         tearDownSpeechDetection()
 
         if let engine = backgroundEngine, !engine.isRunning {
-            isBackgroundActive = false
+            // The engine stalled (typical after an audio route change —
+            // AirPods connect, headphones unplug). Tear the dead engine +
+            // tap down FIRST: beginBackgroundVAD refuses to start while
+            // `backgroundEngine` is still set, so without this the restart
+            // below is a permanent no-op and wake-word listening silently
+            // dies for the rest of the session.
+            tearDownBackgroundVAD()
             state = .idle
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.startBackgroundListening()
@@ -344,7 +385,10 @@ final class VoiceService: ObservableObject {
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.vadCooldown = false
+            guard let self else { return }
+            self.vadStateLock.lock()
+            self.vadCooldown = false
+            self.vadStateLock.unlock()
         }
     }
 
@@ -353,8 +397,12 @@ final class VoiceService: ObservableObject {
         vadSessionTimer = nil
         speechDetectionTask?.cancel()
         speechDetectionTask = nil
-        speechDetectionRequest?.endAudio()
+
+        vadStateLock.lock()
+        let request = speechDetectionRequest
         speechDetectionRequest = nil
+        vadStateLock.unlock()
+        request?.endAudio()
     }
 
     private func containsWakeWord(_ text: String) -> Bool {

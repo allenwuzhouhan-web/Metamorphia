@@ -538,6 +538,13 @@ import UniformTypeIdentifiers
         let content = attributed.string
         docName = url.lastPathComponent
         docNotice = nil
+        // Clear synchronously: `highlights` is otherwise only refreshed by the
+        // debounced background pass in recompute(), which would leave ranges
+        // computed against the PREVIOUS document valid (and Export enabled)
+        // until that pass publishes — long enough to export out-of-bounds
+        // ranges against this shorter text and crash with NSRangeException.
+        highlights = []
+        counts = [:]
         if content.count > inlineLimit {
             largeDocText = content        // keep it out of the editor; search exports a copy
         } else {
@@ -566,6 +573,10 @@ import UniformTypeIdentifiers
         // a per-pattern color + underline — all of which survive the .docx round-trip.
         let boldFont = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 12), toHaveTrait: .boldFontMask)
         for highlight in highlights {
+            // Defensive: skip any range that doesn't fit `docText` rather than
+            // trusting it came from the current document (addAttribute raises
+            // an uncatchable NSRangeException on an out-of-bounds range).
+            guard NSMaxRange(highlight.range) <= full.length else { continue }
             let color = Self.nsPalette[highlight.colorIndex % Self.nsPalette.count]
             attributed.addAttribute(.font, value: boldFont, range: highlight.range)
             attributed.addAttribute(.foregroundColor, value: color, range: highlight.range)

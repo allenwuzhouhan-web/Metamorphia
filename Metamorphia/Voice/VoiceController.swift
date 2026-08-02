@@ -93,6 +93,14 @@ final class VoiceController {
             return
         }
 
+        // A research/browser/purpose choice card parks the user's typed
+        // prompt in the state payload only (submit() clears the input field
+        // up front) — activateVoice() below unconditionally overwrites
+        // inputBarState with .voiceListening, which would destroy that
+        // payload with no way back. cancelChoice() restores the draft into
+        // currentInput first; it's a no-op outside the three choice states.
+        vm.cancelChoice()
+
         beginVoiceUI()
         Task { await VoiceService.shared.activate() }
     }
@@ -140,6 +148,9 @@ final class VoiceController {
         default:
             break
         }
+        // Same rationale as activate(): rescue a parked choice-card draft
+        // before activateVoice() overwrites the state payload.
+        vm.cancelChoice()
         beginVoiceUI()
     }
 

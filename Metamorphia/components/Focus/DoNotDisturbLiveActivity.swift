@@ -435,6 +435,10 @@ struct DoNotDisturbLiveActivity: View {
             scaleResetTask?.cancel()
             scaleResetTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(450))
+                // `try?` swallows CancellationError, so a cancelled sleep resumes
+                // immediately — without this guard, cancelling this task fires
+                // its body right away instead of never.
+                guard !Task.isCancelled else { return }
                 withAnimation(.interpolatingSpring(stiffness: 180, damping: 18)) {
                     iconScale = 1.0
                 }
@@ -447,6 +451,7 @@ struct DoNotDisturbLiveActivity: View {
         collapseTask?.cancel()
         collapseTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(focusToastMode ? ToastTiming.inactiveDisplay : 320))
+            guard !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.32)) {
                 isExpanded = false
                 if focusToastMode {
@@ -459,6 +464,7 @@ struct DoNotDisturbLiveActivity: View {
         guard !focusToastMode else { return }
         cleanupTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.2)) {
                 showInactiveIcon = false
             }
@@ -471,6 +477,7 @@ struct DoNotDisturbLiveActivity: View {
 
         collapseTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(ToastTiming.activeDisplay))
+            guard !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.32)) {
                 isExpanded = false
                 showInactiveIcon = false

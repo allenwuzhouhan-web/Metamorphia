@@ -82,6 +82,9 @@ private struct ScrollMonitor: NSViewRepresentable {
         /// from the sides.
         private let verticalEdgeInset: CGFloat = 4
         private var lastEventTimestamp: TimeInterval = 0
+        /// Tick-burst gap after which phaseless (legacy wheel) input counts
+        /// as a new scroll session.
+        private let phaselessSessionGap: TimeInterval = 0.3
 
         init(direction: PanDirection, threshold: CGFloat, action: @escaping (CGFloat, NSEvent.Phase) -> Void) {
             self.direction = direction
@@ -126,14 +129,30 @@ private struct ScrollMonitor: NSViewRepresentable {
 
         private func handleScroll(_ event: NSEvent) {
             guard lastEventTimestamp != event.timestamp else { return }
+            let sincePrevious = event.timestamp - lastEventTimestamp
             lastEventTimestamp = event.timestamp
-            guard let isInsideNestedScrollView = scrollHitContext(using: event) else { return }
-            if isInsideNestedScrollView {
+
+            // Session-terminating phases must cancel BEFORE the hit-area
+            // guard: a gesture that ends with the cursor already off the
+            // notch used to keep `active`/`accumulated` latched, so the next
+            // tick anywhere over the notch fired as a full gesture.
+            if event.phase == .ended || event.phase == .cancelled
+                || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
                 cancelActiveGesture()
                 return
             }
 
-            if event.phase == .ended || event.momentumPhase == .ended {
+            // Legacy scroll wheels deliver no phases at all — their only
+            // session boundary is a pause between tick bursts. Without this
+            // reset, `accumulated` persisted for the whole app session and
+            // the configured sensitivity collapsed to a single tick.
+            let phaseless = event.phase == [] && event.momentumPhase == []
+            if phaseless, sincePrevious > phaselessSessionGap {
+                cancelActiveGesture()
+            }
+
+            guard let isInsideNestedScrollView = scrollHitContext(using: event) else { return }
+            if isInsideNestedScrollView {
                 cancelActiveGesture()
                 return
             }

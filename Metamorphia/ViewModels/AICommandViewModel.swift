@@ -14,7 +14,7 @@ public enum ResearchMode: String {
 
 /// Central view model for the AI Command Bar. Owns the conversation state,
 /// holds a reference to the shared `AgentLoop`, and conforms to
-/// `AgentProgressSink` + `AgentDisplayStateSink` + `AgentTreeSink` so it
+/// `AgentProgressSink` + `AgentDisplayStateSink` so it
 /// receives live updates from the agent.
 ///
 /// NOTE: This file imports `MetamorphiaAgentKit` via the local Swift package
@@ -156,8 +156,14 @@ public final class AICommandViewModel: ObservableObject {
     /// Back-compat shim for any stray reader of the old property name.
     public var currentAgentName: String { currentAgent.id }
 
-    @Published public private(set) var learningActive: Bool = false
     @Published public private(set) var errorMessage: String?
+
+    /// The raw prompt currently being routed through `ModeRouter`, held only
+    /// for the duration of that call so the prompt-less `showModeError(_:)`
+    /// overload (modes don't carry the original `/command` text) can still
+    /// append a proper error Turn instead of leaving the FSM error state to
+    /// repaint whatever turn happens to be last in the conversation.
+    private var modeRoutingPrompt: String?
 
     // MARK: - Slash command state
 
@@ -188,10 +194,6 @@ public final class AICommandViewModel: ObservableObject {
     /// "Thinking…" string while the agent is mid-run. Nil when idle. See
     /// ``AgentProgressEvent.Kind.status``.
     @Published public private(set) var liveStatus: String?
-    /// The full agent execution tree rendered above the response body while a
-    /// turn is streaming. Nil before the first `treeStarted` and after the
-    /// run terminates.
-    @Published public private(set) var agentTree: AgentTreeSnapshot?
     /// Measured content height (from `CommandBarContentHeightKey`) used to
     /// drive a dynamic notch height instead of a fixed 320pt tall rectangle.
     @Published public private(set) var commandBarPreferredHeight: CGFloat = 56
@@ -219,10 +221,6 @@ public final class AICommandViewModel: ObservableObject {
     @Published public private(set) var attachedFiles: [CommandBarAttachedFile] = []
 
     /// The agent-tree node whose `liveStatus` should reflect the next
-    /// incoming `.status(label:)` event. For a simple AgentLoop-only run
-    /// this is the root; for a `SubAgentCoordinator` run it's whichever
-    /// sub-agent was most recently transitioned to `.running`.
-    private var currentlyRunningNodeId: String?
 
     /// Highest step/total seen for the currently-executing tool. `milestone`
     /// events can arrive *before* the next `toolStarted` when tools are
@@ -255,9 +253,6 @@ public final class AICommandViewModel: ObservableObject {
     /// submit arrives before the 2s linger period expires.
     private var lingerToken: UUID?
 
-    /// Reserved id the view model uses for the Oracle root node the agent
-    /// loop opens via `treeStarted(.oracle)`.
-    private static let rootNodeID = "__agent_tree_root__"
 
     // MARK: - T7: Research / browser-choice sentinels
 
@@ -385,12 +380,6 @@ public final class AICommandViewModel: ObservableObject {
     /// The command bar reads this to surface a visible warning instead of
     /// silently accepting prompts that will never be processed (fix #12).
     public let isStubMode: Bool
-
-    /// True while a silent pre-warm run is executing via `submitSilent`.
-    /// All sink callbacks check this flag and return immediately when set,
-    /// preventing phantom tool pills, liveStatus flashes, and agentTree
-    /// mutations on the visible conversation.
-    private var isSilentRunInProgress: Bool = false
 
 #if canImport(MetamorphiaAgentKit)
     private let loop: AgentLoop
@@ -534,8 +523,7 @@ public final class AICommandViewModel: ObservableObject {
             ))
             capConversation()
             liveStatus = nil
-            agentTree = nil
-            return
+                return
         }
 
         if ConversationContinuationService.isConversationContinuationRequest(prompt) {
@@ -564,14 +552,16 @@ public final class AICommandViewModel: ObservableObject {
             ))
             capConversation()
             liveStatus = nil
-            agentTree = nil
-            return
+                return
         }
 
         // ModeRouter takes first pass — if input is `/<keyword> <args>` and
         // the keyword matches a registered mode, the mode handles the turn
         // (possibly by calling back into `submit` itself) and we early-exit.
-        if await ModeRouter.tryHandle(prompt, viewModel: self) {
+        modeRoutingPrompt = prompt
+        let handledByMode = await ModeRouter.tryHandle(prompt, viewModel: self)
+        modeRoutingPrompt = nil
+        if handledByMode {
             // The early `.processing` above is ours; if the mode finished
             // without driving the FSM itself, hand the bar back.
             if case .processing = inputBarState { inputBarState = .ready }
@@ -786,7 +776,6 @@ public final class AICommandViewModel: ObservableObject {
         errorMessage = nil
         inputBarState = .processing
         liveStatus = nil
-        agentTree = nil
         slashSuggestions = []
         streamingBuffer = ""
         lastExecutingToolName = ""
@@ -1120,8 +1109,6 @@ public final class AICommandViewModel: ObservableObject {
             break
         }
         liveStatus = nil
-        agentTree = nil
-        currentlyRunningNodeId = nil
         streamingBuffer = ""
 
         // Pulse result chip — set a brief glanceable summary so the Pulse
@@ -1177,10 +1164,11 @@ public final class AICommandViewModel: ObservableObject {
         let systemPrompt = injectAgentFragment(base: basePrompt, agent: currentAgent)
         let agentPrompt = prompt
         let priorMessages = persistence?.previousChatMessages() ?? []
-        // Raise the silent flag before submitting so every incoming sink
-        // callback is suppressed for the duration of this pre-warm run.
-        isSilentRunInProgress = true
-        defer { isSilentRunInProgress = false }
+        // No silent-run flag needed here: the caller always passes the
+        // dedicated staging loop (constructed with nil sinks in
+        // MetamorphiaBootstrap), so its events can never reach this view
+        // model's AgentProgressSink/AgentDisplayStateSink
+        // conformances in the first place — those are wired only to `loop`.
         let targetLoop = stagingLoop ?? loop
         let outcome = await targetLoop.submit(
             command: agentPrompt,
@@ -1250,8 +1238,6 @@ public final class AICommandViewModel: ObservableObject {
         await loop.cancelInFlight()
         inputBarState = .ready
         liveStatus = nil
-        agentTree = nil
-        currentlyRunningNodeId = nil
         streamingBuffer = ""
         // Best-effort: don't leave orphaned automation-browser sessions
         // running after the user stops a browser task.
@@ -1356,11 +1342,15 @@ public final class AICommandViewModel: ObservableObject {
         }
     }
 
+    /// Modes (e.g. `/learning` with no topic) call this when they have no
+    /// original prompt text of their own to hand back. Routes through the
+    /// `(message:prompt:)` sibling using the prompt `submit` stashed in
+    /// `modeRoutingPrompt` so an error Turn is always appended — an
+    /// unpaired `.error` state with no new turn makes TranscriptView treat
+    /// the previous (successful) turn as the live error and repaint it.
     @MainActor
     public func showModeError(_ message: String) {
-        self.errorMessage = message
-        self.inputBarState = .error(message: message)
-        self.currentInput = ""
+        showModeError(message, prompt: modeRoutingPrompt ?? message)
     }
 
     @MainActor
@@ -1397,6 +1387,11 @@ public final class AICommandViewModel: ObservableObject {
     /// the document is for. The purpose is held out-of-band (not in the prompt)
     /// so it survives any characters and never re-triggers the question.
     public func submitReviewWithPurpose(originalPrompt: String, purpose: String) {
+        // Double-submit latch: the purpose card's transition animation keeps
+        // its Continue button hit-testable for ~0.4s after this fires, and
+        // a fast double-click (or Return-then-click) would otherwise spawn a
+        // second concurrent run whose cancellation writes into this turn.
+        guard !isProcessing else { return }
         let trimmedPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPurpose.isEmpty else { return }
         pendingReviewPurpose = trimmedPurpose
@@ -1412,6 +1407,9 @@ public final class AICommandViewModel: ObservableObject {
     /// The reviewed document we're watching, so the command bar can fire the
     /// verification pass once the user clears its comments.
     private var armedRecheckURL: URL?
+    /// Latch so overlapping bar appearances (Esc + re-summon) can't run two
+    /// concurrent comment probes and double-submit the re-check turn.
+    private var recheckProbeInFlight = false
 
     /// Most recent review's purpose, so a typed "re-check" or the auto pass keeps
     /// the same framing without asking again.
@@ -1448,12 +1446,19 @@ public final class AICommandViewModel: ObservableObject {
     /// comments in Word), if the armed document now has zero Metamorphia comments,
     /// run the verification pass once and disarm.
     public func checkArmedRecheckOnAppear() {
-        guard let url = armedRecheckURL else { return }
+        guard let url = armedRecheckURL, !recheckProbeInFlight else { return }
+        recheckProbeInFlight = true
         Task { [weak self] in
             guard let self else { return }
+            defer { self.recheckProbeInFlight = false }
             await DocumentCopilot.nudgeWordSave()
-            let remaining = (try? DocumentCopilot.metamorphiaCommentCount(in: url)) ?? -1
-            guard remaining == 0 else { return }
+            // Off the main actor — counting comments spawns unzip and
+            // parses XML, which used to hitch the notch's open spring on
+            // every summon while a recheck was armed.
+            let remaining = await Task.detached {
+                (try? DocumentCopilot.metamorphiaCommentCount(in: url)) ?? -1
+            }.value
+            guard remaining == 0, self.armedRecheckURL != nil else { return }
             self.armedRecheckURL = nil
             self.pendingReviewPurpose = self.mostRecentReviewPurpose()
             self.inputBarState = .processing
@@ -1466,6 +1471,8 @@ public final class AICommandViewModel: ObservableObject {
     /// Re-submit with the user-chosen research depth. Prepends a bracketed
     /// prefix so the detection preamble fast-paths on re-entry.
     public func submitResearch(query: String, mode: ResearchMode) {
+        // Double-submit latch — see submitReviewWithPurpose.
+        guard !isProcessing else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let prefixed = "[\(mode.rawValue) research] \(query)"
@@ -1482,6 +1489,8 @@ public final class AICommandViewModel: ObservableObject {
     /// Re-submit with the user-chosen browser visibility. Prepends a bracketed
     /// prefix so the detection preamble fast-paths on re-entry.
     public func submitBrowserTask(query: String, visible: Bool) {
+        // Double-submit latch — see submitReviewWithPurpose.
+        guard !isProcessing else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let prefix = visible ? "[browser visible]" : "[browser background]"
@@ -1850,7 +1859,10 @@ public final class AICommandViewModel: ObservableObject {
     public func submit(prompt: String, systemPrompt: String) async {
         // Package not linked yet — placeholder for compile-in-isolation.
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if await ModeRouter.tryHandle(prompt, viewModel: self) { return }
+        modeRoutingPrompt = prompt
+        let handledByMode = await ModeRouter.tryHandle(prompt, viewModel: self)
+        modeRoutingPrompt = nil
+        if handledByMode { return }
         // T13 — local command pipeline (stub path).
         if let hit = await LocalCommandPipeline.handle(prompt: prompt) {
             let pill = ToolCallPill(
@@ -1892,14 +1904,31 @@ public final class AICommandViewModel: ObservableObject {
         AgentRegistry.shared.persistActive(profile)
     }
     public func cancel() async {}
+    /// See the real-path sibling's doc comment: without an appended Turn,
+    /// TranscriptView repaints the previous turn as the live error.
     @MainActor
     public func showModeError(_ message: String) {
         self.errorMessage = message
         self.inputBarState = .error(message: message)
         self.currentInput = ""
+        let turn = Turn(
+            prompt: modeRoutingPrompt ?? message,
+            result: message,
+            toolPills: [],
+            isStreaming: false,
+            richContent: nil,
+            isStaged: false,
+            isError: true,
+            trace: nil
+        )
+        conversation.append(turn)
+        capConversation()
+        protectedTerminalTurnIDs.insert(turn.id)
     }
     // T7 stubs — match the public API of the real path so callers compile.
     public func submitResearch(query: String, mode: ResearchMode) {
+        // Double-submit latch — see the real-path sibling.
+        guard !isProcessing else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let prefixed = "[\(mode.rawValue) research] \(query)"
@@ -1910,6 +1939,8 @@ public final class AICommandViewModel: ObservableObject {
         }
     }
     public func submitBrowserTask(query: String, visible: Bool) {
+        // Double-submit latch — see the real-path sibling.
+        guard !isProcessing else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let prefix = visible ? "[browser visible]" : "[browser background]"
@@ -1921,6 +1952,8 @@ public final class AICommandViewModel: ObservableObject {
         }
     }
     public func submitReviewWithPurpose(originalPrompt: String, purpose: String) {
+        // Double-submit latch — see the real-path sibling.
+        guard !isProcessing else { return }
         inputBarState = .processing
         Task { [weak self] in
             guard let self else { return }
@@ -1974,6 +2007,11 @@ public final class AICommandViewModel: ObservableObject {
     }
 
     public func clearConversation() {
+        // A run may still be streaming into the transcript being cleared —
+        // cancel it first, or its progress events resurrect a running state
+        // on the emptied bar and its late result lands in whatever turn the
+        // user creates next.
+        Task { await loop.cancelInFlight() }
         conversation.removeAll()
         protectedTerminalTurnIDs.removeAll()
         attachedFiles.removeAll()
@@ -1987,8 +2025,6 @@ public final class AICommandViewModel: ObservableObject {
         inputBarState = .ready
         errorMessage = nil
         liveStatus = nil
-        agentTree = nil
-        currentlyRunningNodeId = nil
         isResponseCompacted = false
         commandBarPreferredWidth = 0
     }
@@ -2327,7 +2363,6 @@ extension AICommandViewModel: AgentProgressSink {
 
     @MainActor
     private func handleProgressEvent(_ event: AgentProgressEvent) {
-        guard !self.isSilentRunInProgress else { return }
         switch event.kind {
             case .toolStarted(let name):
                 self.appendToolPill(name: name, step: 0, total: 0)
@@ -2417,20 +2452,10 @@ extension AICommandViewModel: AgentProgressSink {
     private func handleStatus(_ label: String) {
         let capped = String(label.prefix(32))
         self.liveStatus = capped
-        // Also pipe into the tree so the currently-running node's tagline
-        // reflects real-time progress ("Scout: fetching reuters.com").
-        if var tree = self.agentTree, let id = self.currentlyRunningNodeId {
-            tree.mutate(id: id) { node in
-                node.liveStatus = capped
-            }
-            self.agentTree = tree
-        }
     }
 
     private func handleRunTerminated(_ kind: AgentProgressEvent.Kind) {
         self.liveStatus = nil
-        self.agentTree = nil
-        self.currentlyRunningNodeId = nil
         // If the user set the notch aside while work was running, flip the
         // minimized dot from blue-pulse to solid-green so they can see at a
         // glance that the task finished (or failed) without re-expanding.
@@ -2467,80 +2492,17 @@ extension AICommandViewModel: AgentProgressSink {
     }
 }
 
-// MARK: - AgentTreeSink
-
-extension AICommandViewModel: AgentTreeSink {
-    public nonisolated func treeStarted(root: AgentIdentityRef) {
-        Task { @MainActor in
-            guard !self.isSilentRunInProgress else { return }
-            self.handleTreeStarted(root: root)
-        }
-    }
-    public nonisolated func nodeAdded(parentId: String?, node: AgentNodeSnapshot) {
-        Task { @MainActor in
-            guard !self.isSilentRunInProgress else { return }
-            self.handleNodeAdded(parentId: parentId, snapshot: node)
-        }
-    }
-    public nonisolated func nodeStateChanged(id: String, state: AgentNodeStateRef, liveStatus: String?) {
-        Task { @MainActor in
-            guard !self.isSilentRunInProgress else { return }
-            self.handleNodeStateChanged(id: id, state: state, liveStatus: liveStatus)
-        }
-    }
-
-    private func handleTreeStarted(root: AgentIdentityRef) {
-        let rootNode = AgentNode(
-            id: Self.rootNodeID,
-            identity: AgentNameCatalog.identity(for: root),
-            state: .running
-        )
-        self.agentTree = AgentTreeSnapshot(root: rootNode)
-        self.currentlyRunningNodeId = rootNode.id
-    }
-
-    private func handleNodeAdded(parentId: String?, snapshot: AgentNodeSnapshot) {
-        guard var tree = self.agentTree else { return }
-        let child = AgentNode(
-            id: snapshot.id,
-            identity: AgentNameCatalog.identity(for: snapshot.identity),
-            state: AgentNodeState(snapshot.state),
-            liveStatus: snapshot.liveStatus
-        )
-        tree.append(child: child, under: parentId)
-        self.agentTree = tree
-    }
-
-    private func handleNodeStateChanged(id: String, state: AgentNodeStateRef, liveStatus: String?) {
-        guard var tree = self.agentTree else { return }
-        let uiState = AgentNodeState(state)
-        tree.mutate(id: id) { node in
-            node.state = uiState
-            node.liveStatus = liveStatus
-        }
-        self.agentTree = tree
-        switch state {
-        case .running:
-            self.currentlyRunningNodeId = id
-        case .done, .failed:
-            if self.currentlyRunningNodeId == id {
-                // Fall back to root so subsequent .status events still have
-                // a node to attach to (Oracle resumes control between
-                // sub-agents).
-                self.currentlyRunningNodeId = Self.rootNodeID
-            }
-        case .pending:
-            break
-        }
-    }
-}
-
 // MARK: - AgentDisplayStateSink
 
 extension AICommandViewModel: AgentDisplayStateSink {
     public nonisolated func emit(_ event: AgentDisplayEvent) async {
         await MainActor.run {
-            guard !self.isSilentRunInProgress else { return }
+            // An empty transcript means any arriving run event is a stale
+            // echo of a cancelled run — every live run appends its turn at
+            // submit time. `.ready` still passes: it IS the reset state.
+            if self.conversation.isEmpty {
+                guard case .ready = event else { return }
+            }
             switch event {
             case .ready:
                 self.inputBarState = .ready

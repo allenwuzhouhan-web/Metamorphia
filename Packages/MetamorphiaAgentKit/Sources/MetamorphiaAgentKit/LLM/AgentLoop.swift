@@ -203,7 +203,13 @@ public actor AgentLoop {
 
         currentTask = task
         let outcome = await task.value
-        currentTask = nil
+        // `await task.value` releases the actor, so a later submit()/cancelInFlight()
+        // can replace `currentTask` with a successor's task before this resumes.
+        // Only clear it if it's still ours — otherwise we'd wipe the successor's
+        // handle, making it uncancellable and invisible to `isRunning`.
+        if currentTask == task {
+            currentTask = nil
+        }
 
         // Persist the completed thread so sessions can resume across launches.
         // Failures are swallowed — a save error must never break the caller's run.

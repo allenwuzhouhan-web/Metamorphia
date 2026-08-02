@@ -222,6 +222,7 @@ struct NotchRetraceView: View {
             scenes = []
             window = nil
             autoNarrowed = false
+            isSearching = false
             return
         }
         isSearching = true

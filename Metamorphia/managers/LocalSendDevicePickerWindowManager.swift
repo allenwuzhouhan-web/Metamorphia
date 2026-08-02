@@ -37,9 +37,13 @@ final class LocalSendDevicePickerWindowManager {
     private var window: NSWindow?
     private var onDeviceSelected: ((LocalSendDeviceInfo) -> Void)?
     private var onDismiss: (() -> Void)?
-    // Token for the click-outside monitor; must be removed on hide() so monitors
-    // don't accumulate on every show/hide cycle.
+    // Tokens for the click-outside monitors; must be removed on hide() so
+    // monitors don't accumulate on every show/hide cycle.
     private var clickOutsideMonitor: Any?
+    // Local monitors only see events targeted at this app's own windows, so a
+    // paired global monitor is needed to dismiss the always-on-top,
+    // all-spaces picker when the click lands in another application.
+    private var clickOutsideGlobalMonitor: Any?
 
     private init() {}
     
@@ -102,26 +106,39 @@ final class LocalSendDevicePickerWindowManager {
         window = newWindow
         newWindow.makeKeyAndOrderFront(nil)
 
-        // Add click-outside-to-dismiss. Remove any stale monitor first so tokens
-        // don't accumulate, then retain the new token for removal in hide().
+        // Add click-outside-to-dismiss. Remove any stale monitors first so
+        // tokens don't accumulate, then retain the new tokens for removal in
+        // hide().
         if let existingMonitor = clickOutsideMonitor {
             NSEvent.removeMonitor(existingMonitor)
             clickOutsideMonitor = nil
         }
+        if let existingGlobalMonitor = clickOutsideGlobalMonitor {
+            NSEvent.removeMonitor(existingGlobalMonitor)
+            clickOutsideGlobalMonitor = nil
+        }
         clickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self, let window = self.window else { return event }
-            let locationInWindow = event.locationInWindow
-            let windowFrame = window.frame
-            let clickLocation = NSPoint(
-                x: windowFrame.origin.x + locationInWindow.x,
-                y: windowFrame.origin.y + locationInWindow.y
-            )
+            guard event.window != window else { return event }
+            // `locationInWindow` is expressed in the coordinate space of the
+            // window that received the event, not the picker's — convert
+            // through that window before testing against the picker's frame.
+            let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
 
-            if !windowFrame.contains(clickLocation) && event.window != window {
+            if !window.frame.contains(screenPoint) {
                 self.onDismiss?()
                 self.hide()
             }
             return event
+        }
+        // A local monitor only sees events targeted at this app's own
+        // windows; any event a global monitor sees is by definition outside
+        // every window this app owns, including the picker, so dismiss
+        // unconditionally.
+        clickOutsideGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            guard let self else { return }
+            self.onDismiss?()
+            self.hide()
         }
     }
 
@@ -129,6 +146,10 @@ final class LocalSendDevicePickerWindowManager {
         if let monitor = clickOutsideMonitor {
             NSEvent.removeMonitor(monitor)
             clickOutsideMonitor = nil
+        }
+        if let globalMonitor = clickOutsideGlobalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+            clickOutsideGlobalMonitor = nil
         }
         window?.orderOut(nil)
         window = nil

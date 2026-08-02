@@ -226,7 +226,7 @@ public actor MCPHTTPClient: MCPTransport {
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw MCPError.invalidResponse
             }
-            return extractResult(from: json)
+            return try extractResult(from: json)
         }
     }
 
@@ -360,7 +360,7 @@ public actor MCPHTTPClient: MCPTransport {
         if !data.isEmpty,
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            json["jsonrpc"] != nil {
-            return extractResult(from: json)
+            return try extractResult(from: json)
         }
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -439,7 +439,7 @@ public actor MCPHTTPClient: MCPTransport {
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     let id = (json["id"] as? Int) ?? (json["id"] as? NSNumber)?.intValue
                     if id == expectedId {
-                        return extractResult(from: json)
+                        return try extractResult(from: json)
                     }
                     processJSONRPCMessage(json)
                 }
@@ -499,11 +499,11 @@ public actor MCPHTTPClient: MCPTransport {
         }
     }
 
-    private func extractResult(from json: [String: Any]) -> [String: Any] {
+    private func extractResult(from json: [String: Any]) throws -> [String: Any] {
         if let error = json["error"] as? [String: Any] {
             let msg = error["message"] as? String ?? "Unknown"
             let code = error["code"] as? Int ?? -1
-            return ["_error": true, "_code": code, "_message": msg]
+            throw MCPError.serverError(code: code, message: msg)
         }
         return json["result"] as? [String: Any] ?? [:]
     }

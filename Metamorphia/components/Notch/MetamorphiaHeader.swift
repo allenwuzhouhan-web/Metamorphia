@@ -310,6 +310,16 @@ struct MetamorphiaHeader: View {
                 vm.isTimerPopoverActive = false
             }
         }
+        .onDisappear {
+            // This view is mounted only while the notch is open, so it can
+            // vanish mid-popover (hotkey close, scroll-up close). Clear the
+            // mirrored vm flags here too — applyClosedState already resets
+            // them on close, but a stray future close path shouldn't be able
+            // to strand one and wedge auto-close shut.
+            vm.isClipboardPopoverActive = false
+            vm.isColorPickerPopoverActive = false
+            vm.isTimerPopoverActive = false
+        }
     }
 }
 

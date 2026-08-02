@@ -264,7 +264,9 @@ final class LocalSendService: NSObject, ObservableObject {
         // Prefer the ARP neighbor table so a full /24 sweep only runs as a last
         // resort. Probing only hosts the kernel already knows about keeps the
         // burst small instead of spraying ~254 hosts at the LAN.
-        let neighbors = arpNeighborIPs()
+        // Off the main actor: `arp -an` spawns a process, and the whole
+        // notch UI would hitch (or deadlock, pre-drain fix) behind it.
+        let neighbors = await Task.detached { self.arpNeighborIPs() }.value
         if !neighbors.isEmpty {
             await probeExactIPs(neighbors, timeout: timeout, concurrency: 16)
             if hasFreshDiscovery(since: Date().addingTimeInterval(-2)) { return }
@@ -397,21 +399,24 @@ final class LocalSendService: NSObject, ObservableObject {
         }
     }
 
-    private func arpNeighborIPs() -> [String] {
+    nonisolated private func arpNeighborIPs() -> [String] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/arp")
         process.arguments = ["-an"]
 
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
+            // Drain stdout BEFORE waiting: on a large LAN the ARP table can
+            // exceed the ~64 KiB pipe buffer, and a child blocked writing
+            // while the parent sits in waitUntilExit() deadlocks both.
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard process.terminationStatus == 0 else { return [] }
 
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             guard let output = String(data: data, encoding: .utf8) else { return [] }
 
             let regex = try NSRegularExpression(pattern: #"\((\d{1,3}(?:\.\d{1,3}){3})\)"#)
@@ -463,7 +468,7 @@ final class LocalSendService: NSObject, ObservableObject {
             .map { "\(prefix).\($0)" }
     }
 
-    private func ownIPv4Address() -> String? {
+    nonisolated private func ownIPv4Address() -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
@@ -501,7 +506,7 @@ final class LocalSendService: NSObject, ObservableObject {
         return nil
     }
 
-    private func isValidIPv4(_ ip: String) -> Bool {
+    nonisolated private func isValidIPv4(_ ip: String) -> Bool {
         let parts = ip.split(separator: ".")
         guard parts.count == 4 else { return false }
         for p in parts {

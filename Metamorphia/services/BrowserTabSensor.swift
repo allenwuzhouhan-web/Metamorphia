@@ -279,29 +279,32 @@ public final class BrowserTabSensor {
             script = arcScript()
         }
 
-        do {
-            guard let descriptor = try await AppleScriptHelper.execute(script),
-                  let raw = descriptor.stringValue, !raw.isEmpty else {
-                return nil
-            }
-            return parseLines(raw)
-        } catch {
-            let err = error as NSError
+        // Out-of-process via osascript: an in-process NSAppleScript call runs
+        // synchronously on the main thread with no way to abandon a wedged
+        // Apple Event round-trip (a busy/beachballing browser would freeze the
+        // whole always-visible notch UI at 2 Hz). The subprocess is genuinely
+        // cancellable, matching DocumentCopilot.runDetectionScript's 2 s budget
+        // for this same kind of short polling probe.
+        let result = await AppleScriptHelper.runOutOfProcess(script, timeoutSeconds: 2.0)
+        guard let raw = result.output, !raw.isEmpty else {
             // OSStatus codes that indicate a permanent automation-permission denial:
             //   -1743  errAEEventNotPermitted
             //   -1744  errAEEventWouldRequireUserConsent
             //   -1752  errOSAScriptError (permission context)
-            // Substring matching on localizedDescription is intentionally omitted —
-            // it is too broad and can permanently silence browsers on unrelated errors.
-            let isAuthError = err.code == -1743 || err.code == -1744 || err.code == -1752
-
-            if isAuthError && !deniedBrowsers.contains(browser.rawValue) {
+            // osascript embeds the numeric code in stderr, e.g. "(-1743)"; matched
+            // literally rather than via broader description text so unrelated
+            // errors (including our own poll timeout) can never permanently
+            // silence a browser.
+            if let err = result.errorOutput,
+               err.contains("(-1743)") || err.contains("(-1744)") || err.contains("(-1752)"),
+               !deniedBrowsers.contains(browser.rawValue) {
                 deniedBrowsers.insert(browser.rawValue)
                 print("[BrowserTabSensor] Automation permission denied for \(browser.rawValue) — skipping until next launch.")
             }
-            // All errors → skip (fail-closed, no log spam after the first denial).
+            // All other errors → skip (fail-closed, no log spam after the first denial).
             return nil
         }
+        return parseLines(raw)
     }
 
     // MARK: - AppleScript sources
