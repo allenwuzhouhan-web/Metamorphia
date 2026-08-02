@@ -11,7 +11,7 @@ import AppKit
 /// Tests that need more than one physical display are gated behind
 /// `NSScreen.screens.count >= 2` via `XCTSkip`, so the suite stays green on
 /// laptop-only runs.
-final class MultiDisplayTests: XCTestCase {
+final class MultiDisplayTests: PerceptionTestCase {
 
     // MARK: - DisplayInfo
 

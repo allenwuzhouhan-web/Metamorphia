@@ -2,7 +2,7 @@ import XCTest
 import CoreGraphics
 @testable import MetamorphiaPerception
 
-final class FeedbackLoopSuppressorTests: XCTestCase {
+final class FeedbackLoopSuppressorTests: PerceptionTestCase {
 
     // MARK: - (a) click then AX event within 400 ms → .agent
 

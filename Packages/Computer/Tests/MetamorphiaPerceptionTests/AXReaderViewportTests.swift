@@ -7,7 +7,7 @@ import CoreGraphics
 /// flat-list `filterRawElementsByViewport` integration shim, neither of which
 /// touches live Accessibility APIs. For live-app tests, see ComputerTests
 /// (which exercise the full `readFrontmostApp` path).
-final class AXReaderViewportTests: XCTestCase {
+final class AXReaderViewportTests: PerceptionTestCase {
 
     // Standard 1080p viewport used by most tests.
     private let viewport = CGRect(x: 0, y: 0, width: 1920, height: 1080)

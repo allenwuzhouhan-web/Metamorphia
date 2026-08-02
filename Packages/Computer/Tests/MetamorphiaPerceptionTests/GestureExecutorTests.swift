@@ -16,7 +16,7 @@ import AppKit
 /// during `swift test` would disturb the user's session and is unreliable
 /// across CI environments. The above surface area is enough to guarantee
 /// correctness of the parts that could silently regress without a test.
-final class GestureExecutorTests: XCTestCase {
+final class GestureExecutorTests: PerceptionTestCase {
 
     // MARK: - KeyMap — letters a-z
 

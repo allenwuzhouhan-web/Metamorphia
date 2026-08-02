@@ -79,7 +79,7 @@ private func makeScreenMap() -> ScreenMap {
 // MARK: - Tests
 
 @MainActor
-final class PushPerceptionDriverTests: XCTestCase {
+final class PushPerceptionDriverTests: PerceptionTestCase {
 
     // MARK: Idempotent start
 

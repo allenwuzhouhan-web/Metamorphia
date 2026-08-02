@@ -5,7 +5,7 @@ import CoreGraphics
 /// Three-pass matcher tests for `BrowserDOMJoiner.annotate`. Each pass is
 /// tested in isolation with hand-rolled minimal inputs so a regression in
 /// one pass doesn't require tracking through a full browser fixture.
-final class BrowserDOMJoinerTests: XCTestCase {
+final class BrowserDOMJoinerTests: PerceptionTestCase {
 
     // MARK: - Pass 1: role-compatible IoU ≥ 0.7
 

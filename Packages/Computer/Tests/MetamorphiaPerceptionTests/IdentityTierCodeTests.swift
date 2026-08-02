@@ -6,7 +6,7 @@ import XCTest
 /// JSON, and ElementDatabase rows — changing any of them silently would
 /// invalidate cross-session identity lookups. These tests exist so that
 /// kind of change requires acknowledging a broken invariant.
-final class IdentityTierCodeTests: XCTestCase {
+final class IdentityTierCodeTests: PerceptionTestCase {
 
     func testIdentifierCodeIsT1() { XCTAssertEqual(IdentityTier.identifier.code, "t1") }
     func testDomCodeIsT2()        { XCTAssertEqual(IdentityTier.dom.code,        "t2") }

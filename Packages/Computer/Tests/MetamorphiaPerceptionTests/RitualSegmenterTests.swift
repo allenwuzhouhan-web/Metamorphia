@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class RitualSegmenterTests: XCTestCase {
+final class RitualSegmenterTests: PerceptionTestCase {
 
     // MARK: - Synthetic Log Helpers
 

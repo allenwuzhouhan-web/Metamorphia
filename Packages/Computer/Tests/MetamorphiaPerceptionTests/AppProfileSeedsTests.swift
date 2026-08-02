@@ -5,7 +5,7 @@ import XCTest
 /// user-profile protection, and default OCR classification for the two seed
 /// lists. Uses in-memory `ElementDatabase` so the host machine's real profile
 /// store is never touched.
-final class AppProfileSeedsTests: XCTestCase {
+final class AppProfileSeedsTests: PerceptionTestCase {
 
     // MARK: - 1. Installation
 

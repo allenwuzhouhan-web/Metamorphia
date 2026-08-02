@@ -12,7 +12,7 @@ final class FakePasteboard: PasteboardChangeCountSource, @unchecked Sendable {
 // MARK: - WorkspaceTriggerSourceTests
 
 @MainActor
-final class WorkspaceTriggerSourceTests: XCTestCase {
+final class WorkspaceTriggerSourceTests: PerceptionTestCase {
 
     // MARK: - appActivated posted on NSWorkspace notification
 

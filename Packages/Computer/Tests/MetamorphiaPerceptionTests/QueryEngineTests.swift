@@ -7,7 +7,7 @@ import CoreGraphics
 /// These exercise the end-to-end `QueryEngine.execute` path: filter-first
 /// pipeline, per-predicate scoring, sort orders, truncation. Each test builds
 /// a small fixture `ScreenMap` so the asserts stay local.
-final class QueryEngineTests: XCTestCase {
+final class QueryEngineTests: PerceptionTestCase {
 
     // MARK: - Basic matching
 

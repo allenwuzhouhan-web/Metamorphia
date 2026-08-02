@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class TriggerReasonTests: XCTestCase {
+final class TriggerReasonTests: PerceptionTestCase {
 
     // MARK: - Urgency
 

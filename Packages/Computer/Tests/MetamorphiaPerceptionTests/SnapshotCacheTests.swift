@@ -12,7 +12,7 @@ import CoreGraphics
 /// - Idle-timeout eviction
 /// - LRU eviction when `maxSessions` exceeded
 /// - Concurrent-store safety
-final class SnapshotCacheTests: XCTestCase {
+final class SnapshotCacheTests: PerceptionTestCase {
 
     // MARK: - 1. store + fetch round-trip
 

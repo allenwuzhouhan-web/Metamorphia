@@ -11,7 +11,7 @@ import CoreGraphics
 /// - Per-tier handling (identifier/label/position/fallback)
 /// - JSON encoding + text rendering
 /// - Filter-stats delta + meta-change detection
-final class DeltaEncoderTests: XCTestCase {
+final class DeltaEncoderTests: PerceptionTestCase {
 
     // MARK: - 1. First call is baseline
 

@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class AXObserverThreadTests: XCTestCase {
+final class AXObserverThreadTests: PerceptionTestCase {
 
     private var observerThread: AXObserverThread!
 

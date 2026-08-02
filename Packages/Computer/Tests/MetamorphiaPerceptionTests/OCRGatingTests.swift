@@ -6,7 +6,7 @@ import XCTest
 /// without involving a live screen capture. The helper is the single switch
 /// that drives the pipeline's OCR branch; pinning it here means future
 /// refactors of `capture()` can't quietly change gating.
-final class OCRGatingTests: XCTestCase {
+final class OCRGatingTests: PerceptionTestCase {
 
     // MARK: - 1. .auto policy
 

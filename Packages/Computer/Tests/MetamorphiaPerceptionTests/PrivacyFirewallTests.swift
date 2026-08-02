@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class PrivacyFirewallTests: XCTestCase {
+final class PrivacyFirewallTests: PerceptionTestCase {
 
     // Pin Secure Event Input OFF so admission tests are deterministic regardless of
     // whether a password field / 1Password / secure terminal has focus on the host.

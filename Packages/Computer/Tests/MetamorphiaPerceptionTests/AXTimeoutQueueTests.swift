@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class AXTimeoutQueueTests: XCTestCase {
+final class AXTimeoutQueueTests: PerceptionTestCase {
 
     // Each test uses a fresh queue so poison state doesn't bleed across cases.
     private var queue: AXTimeoutQueue!

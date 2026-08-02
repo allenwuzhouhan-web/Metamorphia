@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class ComputerTests: XCTestCase {
+final class ComputerTests: PerceptionTestCase {
 
     func testElementRefParse() {
         let ref = ElementRef.parse("@e5")

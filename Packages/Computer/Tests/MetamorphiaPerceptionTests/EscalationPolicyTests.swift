@@ -1,7 +1,7 @@
 import XCTest
 @testable import MetamorphiaPerception
 
-final class EscalationPolicyTests: XCTestCase {
+final class EscalationPolicyTests: PerceptionTestCase {
 
     // MARK: - Helpers
 

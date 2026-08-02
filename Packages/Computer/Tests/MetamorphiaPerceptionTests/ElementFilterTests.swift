@@ -15,7 +15,7 @@ import CoreGraphics
 /// - `alwaysKeepInteractive` / `alwaysKeepRoles` / `pinnedRefs`
 /// - Rank-4 identity-tier rescue (label/identifier tier)
 /// - TextFormatter + SnapshotEncoder filter-summary emission
-final class ElementFilterTests: XCTestCase {
+final class ElementFilterTests: PerceptionTestCase {
 
     // MARK: - Test 1: default keeps everything inside a focused window
 

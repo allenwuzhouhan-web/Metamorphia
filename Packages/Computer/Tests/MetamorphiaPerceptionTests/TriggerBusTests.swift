@@ -9,7 +9,7 @@ import XCTest
 /// Real debounce timings are used (≤ 25 ms) so every test completes well
 /// within the 100 ms window mandated by the spec.
 @MainActor
-final class TriggerBusTests: XCTestCase {
+final class TriggerBusTests: PerceptionTestCase {
 
     // MARK: - Single post fires handler once
 

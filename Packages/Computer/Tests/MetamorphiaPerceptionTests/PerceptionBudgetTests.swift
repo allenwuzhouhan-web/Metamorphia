@@ -54,7 +54,7 @@ private func makeBudget(
 
 // MARK: - PerceptionBudgetTests
 
-final class PerceptionBudgetTests: XCTestCase {
+final class PerceptionBudgetTests: PerceptionTestCase {
 
     // MARK: - Global tier transitions
 

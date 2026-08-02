@@ -13,7 +13,7 @@ import CoreGraphics
 /// Each test drives either `RefStabilizer.assign` directly or through the fixture
 /// flattener in `ElementTreeFixtures.assignRefs`, then asserts the expected
 /// ref-identity and tier.
-final class RefStabilizerTests: XCTestCase {
+final class RefStabilizerTests: PerceptionTestCase {
 
     // MARK: - Tier 1 (identifier)
 

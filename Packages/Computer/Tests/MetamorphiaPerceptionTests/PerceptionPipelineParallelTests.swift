@@ -8,7 +8,7 @@ import Foundation
 /// Tests cover cache semantics, timing breakdown, concurrent-access safety,
 /// and (benchmark-gated) wall-clock targets. Tests that require the live AX
 /// API skip when Accessibility permissions aren't granted to the test host.
-final class PerceptionPipelineParallelTests: XCTestCase {
+final class PerceptionPipelineParallelTests: PerceptionTestCase {
 
     /// Build a fresh pipeline per test so TTL, cache, and stabilizer state
     /// don't bleed across test cases. The static `.shared` is intentionally

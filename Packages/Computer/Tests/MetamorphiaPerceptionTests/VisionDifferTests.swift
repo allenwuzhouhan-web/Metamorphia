@@ -18,7 +18,7 @@ import AppKit
 /// - Base64 size cap with downsampling
 /// - Confidence heuristic
 /// - Multi-display partitioning
-final class VisionDifferTests: XCTestCase {
+final class VisionDifferTests: PerceptionTestCase {
 
     // MARK: - 1. No changes → nil
 

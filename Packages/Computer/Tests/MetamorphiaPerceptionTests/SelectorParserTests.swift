@@ -8,7 +8,7 @@ import CoreGraphics
 /// production. The parser is hand-written recursive descent — no regex
 /// shortcuts, no string splitting — so these tests mostly inspect the
 /// predicate list the parser produced.
-final class SelectorParserTests: XCTestCase {
+final class SelectorParserTests: PerceptionTestCase {
 
     // MARK: - Empty / malformed
 

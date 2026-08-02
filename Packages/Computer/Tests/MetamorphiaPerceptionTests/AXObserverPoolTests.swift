@@ -4,7 +4,7 @@ import ApplicationServices
 
 // Integration tests require a fixture app — deferred to Wave 10.
 
-final class AXObserverPoolTests: XCTestCase {
+final class AXObserverPoolTests: PerceptionTestCase {
 
     // MARK: - Lifecycle idempotency
 
