@@ -305,27 +305,6 @@ struct RingArc: View {
     }
 }
 
-struct LegendRow: View {
-    let color: Color
-    let title: String
-    let value: String
-    
-    var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(color)
-                .frame(width: 10, height: 10)
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.secondary)
-            Spacer()
-            Text(value)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundColor(.primary)
-        }
-    }
-}
-
 struct LoadAverageRow: View {
     let loadAverage: LoadAverage
     
@@ -439,46 +418,6 @@ private struct CPUCoreUsageCell: View {
         )
     }
 }
-
-struct CPUDetailsGrid: View {
-    let breakdown: CPULoadBreakdown
-    let loadAverage: LoadAverage
-    let uptime: TimeInterval
-    let coreCount: Int
-    let systemColor: Color
-    let userColor: Color
-    var showLoadAverage: Bool = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Usage Breakdown")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                DetailRow(color: nil, label: String(localized: "Total"), value: StatsFormatting.percentage(breakdown.activeUsage))
-                DetailRow(color: systemColor, label: String(localized: "System"), value: StatsFormatting.percentage(breakdown.system))
-                DetailRow(color: userColor, label: String(localized: "User"), value: StatsFormatting.percentage(breakdown.user))
-                DetailRow(color: Color.gray.opacity(0.4), label: String(localized: "Idle"), value: StatsFormatting.percentage(breakdown.idle))
-            }
-
-            Divider().padding(.vertical, 4)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("System")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                DetailRow(color: nil, label: String(localized: "Logical cores"), value: "\(max(coreCount, 1))")
-                DetailRow(color: nil, label: String(localized: "Uptime"), value: StatsFormatting.abbreviatedDuration(uptime))
-            }
-
-            if showLoadAverage {
-                Divider().padding(.vertical, 4)
-                LoadAverageRow(loadAverage: loadAverage)
-            }
-        }
-    }
-}
-
 
 struct CPUProcessList: View {
     let processes: [ProcessStats]

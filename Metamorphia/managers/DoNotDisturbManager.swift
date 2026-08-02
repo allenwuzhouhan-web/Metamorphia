@@ -54,8 +54,6 @@ final class DoNotDisturbManager: ObservableObject {
     /// Lets the verification loop skip the disk read + JSON parse while the file is unchanged.
     private var lastVerifiedAssertionsModificationDate: Date?
 
-    @Published private(set) var monitoringMode: FocusMonitoringMode = Defaults[.focusMonitoringMode]
-
     /// Durable, OS-contract focus signal preferred over notification/poll
     /// scraping. The Focus Filter intent (`MetamorphiaFocusFilter`) writes
     /// `Defaults[.focusFilterActive]`; when the user has attached
@@ -88,11 +86,6 @@ final class DoNotDisturbManager: ObservableObject {
         modeCancellable = Defaults.publisher(.focusMonitoringMode, options: [])
             .sink { [weak self] change in
                 guard let self else { return }
-
-                DispatchQueue.main.async {
-                    self.monitoringMode = change.newValue
-                }
-
                 self.applyMonitoringModeChange(change.newValue)
             }
     }

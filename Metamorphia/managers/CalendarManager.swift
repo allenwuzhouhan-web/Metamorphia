@@ -34,7 +34,6 @@ class CalendarManager: ObservableObject {
     @Published var events: [EventModel] = []
     @Published var allCalendars: [CalendarModel] = []
     @Published var eventCalendars: [CalendarModel] = []
-    @Published var reminderLists: [CalendarModel] = []
     @Published var selectedCalendarIDs: Set<String> = []
     @Published var calendarAuthorizationStatus: EKAuthorizationStatus = .notDetermined
     @Published var reminderAuthorizationStatus: EKAuthorizationStatus = .notDetermined
@@ -128,7 +127,6 @@ class CalendarManager: ObservableObject {
     func reloadCalendarAndReminderLists() async {
         let allCalendars = await calendarService.calendars()
         eventCalendars = allCalendars.filter { !$0.isReminder }
-        reminderLists = allCalendars.filter { $0.isReminder }
         self.allCalendars = allCalendars
         updateSelectedCalendars()
     }

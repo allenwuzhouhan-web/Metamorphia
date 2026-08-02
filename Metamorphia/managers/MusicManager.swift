@@ -145,7 +145,6 @@ class MusicManager: ObservableObject {
     private let flipAnimationDuration: TimeInterval = 0.45
     private var flipCooldownActive: Bool = false
 
-    @Published var isTransitioning: Bool = false
     private var transitionWorkItem: DispatchWorkItem?
     private var skipGestureToken: Int = 0
 

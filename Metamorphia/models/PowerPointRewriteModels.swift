@@ -183,40 +183,6 @@ public struct PowerPointRestoreData: Codable, Sendable, Hashable {
     }
 }
 
-public struct PowerPointAutomationResult: Codable, Sendable, Hashable {
-    public let command: PowerPointCommand?
-    public let session: PowerPointSession?
-    public let applied: Bool
-    public let previewRequired: Bool
-    public let summary: String
-    public let affectedShapeIndexes: [Int]
-    public let skippedShapeIndexes: [Int]
-    public let warnings: [String]
-    public let restoreData: PowerPointRestoreData?
-
-    public init(
-        command: PowerPointCommand? = nil,
-        session: PowerPointSession? = nil,
-        applied: Bool,
-        previewRequired: Bool = false,
-        summary: String,
-        affectedShapeIndexes: [Int] = [],
-        skippedShapeIndexes: [Int] = [],
-        warnings: [String] = [],
-        restoreData: PowerPointRestoreData? = nil
-    ) {
-        self.command = command
-        self.session = session
-        self.applied = applied
-        self.previewRequired = previewRequired
-        self.summary = summary
-        self.affectedShapeIndexes = affectedShapeIndexes
-        self.skippedShapeIndexes = skippedShapeIndexes
-        self.warnings = warnings
-        self.restoreData = restoreData
-    }
-}
-
 public struct PowerPointDesignPalette: Codable, Sendable, Hashable {
     public let name: String
     public let primary: String

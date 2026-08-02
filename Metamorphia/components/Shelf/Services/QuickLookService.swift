@@ -134,21 +134,3 @@ extension View {
         self.modifier(QuickLookPresenter(service: service))
     }
 }
-
-
-final class QuickLookDataSource: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
-    private let urls: [URL]
-
-    init(urls: [URL]) {
-        self.urls = urls
-        super.init()
-    }
-
-    nonisolated func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
-        return urls.count
-    }
-    nonisolated func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
-        guard index >= 0 && index < urls.count else { return nil }
-        return urls[index] as QLPreviewItem
-    }
-}

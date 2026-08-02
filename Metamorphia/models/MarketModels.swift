@@ -132,14 +132,6 @@ public struct MarketNewsItem: Codable, Sendable, Hashable, Identifiable {
     public var id: String { url }
 }
 
-public struct EarningsEvent: Codable, Sendable, Hashable, Identifiable {
-    public let symbol: String
-    public let expectedDate: Date
-    public let consensusEps: Double?
-
-    public var id: String { "\(symbol)@\(expectedDate.timeIntervalSince1970)" }
-}
-
 // MARK: - Clipboard hint
 
 /// Surfaced when the clipboard receives a URL containing references to

@@ -66,12 +66,6 @@ class ScreenshotSnippingTool: NSObject, ObservableObject {
         }
     }
     
-    enum ScreenshotError: Error {
-        case captureFailed
-        case noImageInPasteboard
-        case saveFailed
-    }
-    
     override init() {
         super.init()
     }

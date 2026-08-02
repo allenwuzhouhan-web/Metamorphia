@@ -39,8 +39,6 @@ final class ShelfItemViewModel: ObservableObject {
     /// thread so bodies don't call `NSWorkspace.shared.icon(forFile:)` during render.
     @Published var placeholderIcon: NSImage?
     @Published var isDropTargeted: Bool = false
-    @Published var isRenaming: Bool = false
-    @Published var draftTitle: String = ""
     private var sharingLifecycle: SharingLifecycleDelegate?
     private var quickShareLifecycle: SharingLifecycleDelegate?
     private var sharingAccessingURLs: [URL] = []
@@ -84,7 +82,6 @@ final class ShelfItemViewModel: ObservableObject {
         // synchronous read, refined off-main by loadThumbnail() below.
         let initialName = item.displayName
         self.displayName = initialName
-        self.draftTitle = initialName
         // Reclaim any copied-file accesses parked by an earlier Copy if the
         // pasteboard has since been replaced by anyone.
         ShelfItemViewModel.releaseCopiedURLsIfPasteboardChanged()
@@ -101,7 +98,6 @@ final class ShelfItemViewModel: ObservableObject {
         item = newItem
         let initialName = newItem.displayName
         displayName = initialName
-        draftTitle = initialName
         thumbnail = nil
         placeholderIcon = nil
         ShelfItemViewModel.releaseCopiedURLsIfPasteboardChanged()

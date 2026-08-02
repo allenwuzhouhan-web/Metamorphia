@@ -78,7 +78,6 @@ class ColorPickerManager: ObservableObject {
     @Published var isPickingColor: Bool = false
     @Published var isShowingPanel: Bool = false
     @Published var showColorPickedFeedback: Bool = false
-    @Published var lastPickedColor: PickedColor?
     @Published var activeSection: ColorPickerSection = .recent
 
     /// An image handed off by a panel-wide drop, to be consumed by the palette view.
@@ -189,7 +188,6 @@ class ColorPickerManager: ObservableObject {
         print("ColorPicker: Showing color picked feedback for \(color.hexString)")
         #endif
         runOnMain {
-            self.lastPickedColor = color
             self.showColorPickedFeedback = true
         }
 

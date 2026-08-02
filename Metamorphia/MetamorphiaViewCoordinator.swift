@@ -172,7 +172,6 @@ class MetamorphiaViewCoordinator: ObservableObject {
     
     @Published var selectedScreen: String = NSScreen.main?.localizedName ?? "Unknown"
 
-    @Published var optionKeyPressed: Bool = true
     private let extensionNotchExperienceManager = ExtensionNotchExperienceManager.shared
     
     private init() {
