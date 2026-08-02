@@ -10,7 +10,7 @@ import AppKit
 /// button, prompt field, mic, send) and — once there's a conversation —
 /// chat bubbles below. Starting fresh lives in the transcript's right-click
 /// menu (Clear Conversation). Mid-run state is carried by the status label
-/// and shimmer alone.
+/// and the Siri thinking cluster alone.
 ///
 /// Structural open/close motion is owned by the notch container. This view
 /// avoids a second entrance transform so command-bar summon uses the same
@@ -365,12 +365,6 @@ struct NotchCommandBarView: View {
         ZStack {
             RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous)
                 .fill(Color.white.opacity(0.09))
-            ShimmerOverlay(
-                isActive: CommandBarStateHelpers.isShimmering(viewModel.inputBarState),
-                colors: CommandBarStateHelpers.shimmerGradient(for: viewModel.inputBarState)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous))
-            .opacity(0.35)
             RoundedRectangle(cornerRadius: Self.barCornerRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
         }
@@ -463,19 +457,18 @@ struct NotchCommandBarView: View {
     @ViewBuilder
     private var trailingControls: some View {
         if viewModel.isProcessing {
-            // Stop replaces mic + send for the whole run.
+            // The send arrow's slot becomes the Siri working cluster for the
+            // whole run; a click on it still stops.
             Button {
                 Task { await viewModel.cancel() }
             } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.black.opacity(0.85))
+                SiriThinkingIndicator(diameter: 24)
                     .frame(width: 24, height: 24)
-                    .background(Circle().fill(Color.white.opacity(0.92)))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("Stop")
-            .transition(.opacity)
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
         } else if isEditable(viewModel.inputBarState) {
             // Mic + send exist only alongside the editable field. In the
             // choice/voice states their targets are ambiguous (the draft is

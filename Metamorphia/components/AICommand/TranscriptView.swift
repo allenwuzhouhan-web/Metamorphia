@@ -186,8 +186,12 @@ struct TranscriptView: View {
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(.white)
                 .textSelection(.enabled)
+                // No maxWidth frame here: a frame is greedy up to its max
+                // and sits UNDER the background, so it stretched the blue
+                // fill across the row even for a two-letter prompt. The
+                // leading Spacer's minLength already caps the wrap width;
+                // the text hugs and the bubble hugs the text.
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: maxBubbleWidth, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(

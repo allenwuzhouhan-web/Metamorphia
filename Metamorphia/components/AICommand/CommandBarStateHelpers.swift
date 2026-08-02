@@ -43,44 +43,4 @@ enum CommandBarStateHelpers {
         case .healthCard(let m):        return m
         }
     }
-
-    /// True while the pill should display the animated shimmer overlay.
-    static func isShimmering(_ state: InputBarState) -> Bool {
-        switch state {
-        case .processing, .planning, .executing, .streaming, .voiceListening:
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// Gradient colors for the shimmer overlay. Distinct palette per state
-    /// so the user can read the phase without looking at the label.
-    static func shimmerGradient(for state: InputBarState) -> [Color] {
-        switch state {
-        case .voiceListening:
-            return [.clear,
-                    Color(hue: 0.78, saturation: 0.30, brightness: 1.0).opacity(0.55),
-                    Color(hue: 0.62, saturation: 0.30, brightness: 1.0).opacity(0.55),
-                    .clear]
-        case .executing:
-            return [.clear,
-                    Color(hue: 0.58, saturation: 0.25, brightness: 1.0).opacity(0.45),
-                    Color(hue: 0.50, saturation: 0.25, brightness: 1.0).opacity(0.45),
-                    .clear]
-        case .planning:
-            return [.clear,
-                    Color(hue: 0.10, saturation: 0.28, brightness: 1.0).opacity(0.45),
-                    Color(hue: 0.13, saturation: 0.28, brightness: 1.0).opacity(0.45),
-                    .clear]
-        default:
-            // processing / streaming — the Apple-Intelligence rainbow.
-            return [.clear,
-                    Color(hue: 0.75, saturation: 0.25, brightness: 1.0).opacity(0.50),
-                    Color(hue: 0.60, saturation: 0.25, brightness: 1.0).opacity(0.50),
-                    Color(hue: 0.85, saturation: 0.25, brightness: 1.0).opacity(0.50),
-                    Color(hue: 0.08, saturation: 0.25, brightness: 1.0).opacity(0.50),
-                    .clear]
-        }
-    }
 }
