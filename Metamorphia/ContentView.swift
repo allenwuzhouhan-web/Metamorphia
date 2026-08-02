@@ -105,22 +105,12 @@ struct ContentView: View {
             return CGSize(width: max(baseSize.width, inlineWidth), height: baseSize.height)
         }
         
-        if coordinator.currentView == .timer {
-            return CGSize(width: baseSize.width, height: 250) // Extra height for timer presets
-        }
-        
-        if coordinator.currentView == .notes || coordinator.currentView == .clipboard {
-            let preferredHeight = coordinator.notesLayoutState.preferredHeight
-            let resolvedHeight = max(baseSize.height, preferredHeight)
-            return CGSize(width: baseSize.width, height: resolvedHeight)
-        }
-
-        if coordinator.currentView == .terminal {
-            // Dynamic height: up to terminalMaxHeightFraction of screen, min 300pt
-            let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
-            let maxFraction = Defaults[.terminalMaxHeightFraction]
-            let terminalHeight = min(screenHeight * maxFraction, max(300, screenHeight * maxFraction))
-            return CGSize(width: baseSize.width, height: terminalHeight)
+        if let tabHeight = NotchTabSizing.height(
+            for: coordinator.currentView,
+            base: baseSize.height,
+            notesPreferred: coordinator.notesLayoutState.preferredHeight
+        ) {
+            return CGSize(width: baseSize.width, height: tabHeight)
         }
 
         if coordinator.currentView == .extensionExperience {
@@ -128,11 +118,6 @@ struct ContentView: View {
                 return CGSize(width: baseSize.width, height: preferredHeight)
             }
             return baseSize
-        }
-
-        if coordinator.currentView == .commandBar {
-            let hasResponse = CommandBarCoordinator.shared.viewModel?.conversation.isEmpty == false
-            return CGSize(width: baseSize.width, height: hasResponse ? 320 : 110)
         }
 
         if enableMinimalisticUI,
@@ -453,7 +438,10 @@ struct ContentView: View {
                         )
                         // Draw a scratchpad tool out of the notch: a mouse drag off the
                         // lip starts a gooey pull; a plain click still opens the notch.
-                        .notchToolPull(enabled: Defaults[.enableScratchpads])
+                        // Armed only while the notch is CLOSED — once the panel is open
+                        // a drag is content interaction (selecting text in the command
+                        // bar), not a request to tear a tool off the lip.
+                        .notchToolPull(enabled: Defaults[.enableScratchpads] && vm.notchState == .closed)
                         .conditionalModifier(Defaults[.enableGestures]) { view in
                             view
                                 .panGesture(direction: .down) { translation, phase in
@@ -2964,21 +2952,3 @@ private func musicMeasureText(_ text: String, font: MusicSupplementFont) -> CGFl
     return CGFloat(ceil(NSAttributedString(string: text, attributes: attributes).size().width))
 }
 
-struct FullScreenDropDelegate: DropDelegate {
-    @Binding var isTargeted: Bool
-    let onDrop: () -> Void
-
-    func dropEntered(info _: DropInfo) {
-        isTargeted = true
-    }
-
-    func dropExited(info _: DropInfo) {
-        isTargeted = false
-    }
-
-    func performDrop(info _: DropInfo) -> Bool {
-        isTargeted = false
-        onDrop()
-        return true
-    }
-}

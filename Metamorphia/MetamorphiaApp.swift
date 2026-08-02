@@ -182,13 +182,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Called from `AICommandViewModel.updatePreferredHeight(_:)` after the
-    /// command bar's measured content height changes. Piggybacks on the
-    /// existing debounced resize so the spring animation reads as one
-    /// smooth grow/shrink instead of a rapid-fire stutter.
+    /// command bar's measured content height changes (already debounced and
+    /// equality-guarded on the VM side). Goes through `refreshOpenSize` so
+    /// the window frame AND the visible shape target (`vm.notchSize` — what
+    /// ContentView's frame cap reads) move in one spring; resizing only the
+    /// window left the shape capped at its open-time height, trimming the
+    /// bar's bottom as content grew.
     func commandBarPreferredHeightDidChange() {
         guard coordinator.currentView == .commandBar,
               vm.notchState == .open else { return }
-        debouncedUpdateWindowSize()
+        vm.refreshOpenSize(animated: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -480,68 +483,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Use minimalistic or normal size based on settings
         var baseSize = Defaults[.enableMinimalisticUI] ? minimalisticOpenNotchSize : openNotchSize
         
-        // Use a consistent height for different view types
-        if coordinator.currentView == .timer {
-            baseSize.height = 250 // Extra space for timer presets
-        } else if coordinator.currentView == .notes || coordinator.currentView == .clipboard {
-            let preferredHeight = coordinator.notesLayoutState.preferredHeight
-            baseSize.height = max(baseSize.height, preferredHeight)
-        } else if coordinator.currentView == .terminal {
-            let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
-            let maxFraction = Defaults[.terminalMaxHeightFraction]
-            baseSize.height = min(screenHeight * maxFraction, max(300, screenHeight * maxFraction))
-        } else if coordinator.currentView == .graphing {
-            // Graphing calculator: canvas + curve list + parameter sliders need room.
-            let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
-            baseSize.height = min(screenHeight * 0.6, 560)
-        } else if coordinator.currentView == .equation {
-            // LaTeX scratchpad: editor + live preview + export toolbar.
-            baseSize.height = max(baseSize.height, 380)
-        } else if coordinator.currentView == .tools {
-            // Scratchpad tools tray: a compact grid of draggable tool tiles.
-            baseSize.height = max(baseSize.height, 200)
-        } else if vm.notchState == .minimized {
-            // Idle-height bar, slightly wider so there's room for the pulse
-            // dot + live-status label beside the notch cutout.
+        // Minimized wins over any tab: an idle-height bar, slightly wider
+        // so there's room for the pulse dot + live-status label beside the
+        // notch cutout.
+        if vm.notchState == .minimized {
             return CGSize(
                 width: vm.closedNotchSize.width + 140,
                 height: vm.effectiveClosedNotchHeight
             )
-        } else if coordinator.currentView == .commandBar {
-            // Dynamic — the command bar reports its measured content
-            // height via a PreferenceKey. Clamp tight on the low end so the
-            // idle bar hugs its single-line input row, and cap on the high
-            // end so a long response can't gobble the screen. The +20pt
-            // offset reserves space for the tab header above the bar
-            // without padding-out the idle state.
-            let cmdVM = CommandBarCoordinator.shared.viewModel
-            let preferred = cmdVM?.commandBarPreferredHeight ?? 56
-            let compacted = cmdVM?.isResponseCompacted ?? false
-            if compacted {
-                baseSize.height = 108
-            } else {
-                let screenCap: CGFloat = {
-                    let visible = NSScreen.main?.visibleFrame.height ?? 900
-                    // Cap at HALF the visible screen so the notch can't
-                    // try to take over the desktop on long responses.
-                    // Anything taller turns into a wall of text the user
-                    // has to scroll INSIDE the notch anyway — better to
-                    // bound the outer size and let the transcript scroll.
-                    return max(160, (visible - 20) / 2)
-                }()
-                // Chrome budget: header (~24pt when open) + mainLayout
-                // outer .bottom padding (12pt) + shadow inset (18pt) +
-                // small safety margin = ~60pt that the inner preference
-                // key DOES NOT measure. Without this, the response
-                // bubble's bottom rounded corner gets eaten by the
-                // notch's bottom curve.
-                baseSize.height = max(72, min(screenCap, preferred + 60))
-            }
-            // Width is locked to the user's configured `openNotchWidth`.
-            // Any past widening for long responses caused the SwiftUI
-            // content (leading-aligned) to drift LEFT inside an over-wide
-            // window, exposing the physical notch. Long paragraphs wrap.
-            _ = cmdVM?.commandBarPreferredWidth
+        }
+
+        // Per-tab heights come from the same `NotchTabSizing` table the
+        // SwiftUI frame cap and the open-notch target use. Width is locked
+        // to the user's configured `openNotchWidth` — any past widening for
+        // long responses caused the SwiftUI content (leading-aligned) to
+        // drift LEFT inside an over-wide window, exposing the physical
+        // notch. Long paragraphs wrap.
+        if let tabHeight = NotchTabSizing.height(
+            for: coordinator.currentView,
+            base: baseSize.height,
+            notesPreferred: coordinator.notesLayoutState.preferredHeight
+        ) {
+            baseSize.height = tabHeight
         }
         
         let adjustedContentSize = statsAdjustedNotchSize(
@@ -947,7 +910,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 viewModel.open()
 
                 let workItem = DispatchWorkItem { [weak viewModel] in
-                    viewModel?.close()
+                    guard let viewModel else { return }
+                    // Don't snap the notch shut under a hover/click in
+                    // progress or while a popover is open — leave it open
+                    // and let the normal hover-out auto-close take it from
+                    // here once the user actually disengages.
+                    guard !viewModel.isMouseHovering(),
+                          !viewModel.isAutoCloseSuppressed,
+                          !viewModel.hasActivePopover
+                    else { return }
+                    viewModel.close()
                 }
                 self.closeNotchWorkItem = workItem
 

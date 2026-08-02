@@ -49,6 +49,13 @@ class MetamorphiaViewModel: NSObject, ObservableObject {
     @Published var isMediaOutputPopoverActive: Bool = false
     @Published var isTimerPopoverActive: Bool = false
     @Published var shouldRecheckHover: Bool = false
+
+    var hasActivePopover: Bool {
+        isBatteryPopoverActive || isClipboardPopoverActive || isColorPickerPopoverActive ||
+            isStatsPopoverActive || isTimerPopoverActive || isMediaOutputPopoverActive ||
+            isReminderPopoverActive
+    }
+
     @Published var isScrollGestureActive: Bool = false
     private var scrollGestureSuppressionTokens: Set<UUID> = []
     @Published private(set) var isAutoCloseSuppressed: Bool = false
@@ -102,7 +109,6 @@ class MetamorphiaViewModel: NSObject, ObservableObject {
     }
     
     let webcamManager = WebcamManager.shared
-    @Published var isCameraExpanded: Bool = false
     @Published var isRequestingAuthorization: Bool = false
 
     @Published var screen: String?
@@ -373,37 +379,19 @@ class MetamorphiaViewModel: NSObject, ObservableObject {
         let baseSize = Defaults[.enableMinimalisticUI] ? minimalisticOpenNotchSize : openNotchSize
         var adjustedSize = baseSize
 
-        if coordinator.currentView == .notes || coordinator.currentView == .clipboard {
-            let preferred = coordinator.notesLayoutState.preferredHeight
-            adjustedSize.height = max(adjustedSize.height, preferred)
-            return adjustedSize
-        }
-
-        if coordinator.currentView == .commandBar {
-            let cmdVM = CommandBarCoordinator.shared.viewModel
-            let preferred = cmdVM?.commandBarPreferredHeight ?? 82
-            let compacted = cmdVM?.isResponseCompacted ?? false
-            // Compacted mode — user scrolled up to get the bar out of their
-            // way, so collapse to roughly the idle input height and trust
-            // the ScrollView inside to let them still read by scrolling.
-            if compacted {
-                adjustedSize.height = 118
-            } else {
-                // Same screen-cap and chrome budget as
-                // `AppDelegate.calculateRequiredNotchSize` (commandBar
-                // branch). Both halve the visible screen — see the
-                // long-form note there for the rationale.
-                let screenCap: CGFloat = {
-                    let visible = NSScreen.main?.visibleFrame.height ?? 900
-                    return max(160, (visible - 20) / 2)
-                }()
-                adjustedSize.height = max(110, min(screenCap, preferred + 60))
-            }
-            // Width is locked to the user's configured `openNotchWidth` —
-            // see the long-form note in `AppDelegate.calculateRequiredNotchSize`
-            // (commandBar branch). Growing the window wider than the inner
-            // SwiftUI content drifts the visible notch shape off-center.
-            _ = cmdVM?.commandBarPreferredWidth
+        // Same per-tab table as the window path and the SwiftUI frame cap.
+        // `open()` passes this size to `ensureWindowSize(force: true)`, so a
+        // missing branch here used to force-shrink a window the tab-switch
+        // path had already sized correctly (terminal/graphing/equation).
+        if let tabHeight = NotchTabSizing.height(
+            for: coordinator.currentView,
+            base: adjustedSize.height,
+            notesPreferred: coordinator.notesLayoutState.preferredHeight
+        ) {
+            adjustedSize.height = tabHeight
+            // Width stays locked to the user's configured `openNotchWidth` —
+            // growing the window wider than the inner SwiftUI content drifts
+            // the visible notch shape off-center.
             return adjustedSize
         }
 
@@ -523,6 +511,14 @@ class MetamorphiaViewModel: NSObject, ObservableObject {
         notchState = .closed
         resetScrollGestureSuppression()
         resetAutoCloseSuppression()
+        // Clipboard/color-picker/timer popovers only render inside
+        // MetamorphiaHeader while the notch is open, so their mirrored
+        // vm flags have no other chance to clear if the header is torn
+        // down mid-popover (e.g. a hotkey close). A stranded true here
+        // wedges auto-close shut for the rest of the session.
+        isClipboardPopoverActive = false
+        isColorPickerPopoverActive = false
+        isTimerPopoverActive = false
     }
 
     func closeForLockScreen() {
@@ -556,10 +552,8 @@ class MetamorphiaViewModel: NSObject, ObservableObject {
         case .authorized:
             if webcamManager.isSessionRunning {
                 webcamManager.stopSession()
-                isCameraExpanded = false
             } else if webcamManager.cameraAvailable {
                 webcamManager.startSession()
-                isCameraExpanded = true
             }
 
         case .denied, .restricted:

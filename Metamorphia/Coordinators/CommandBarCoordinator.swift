@@ -44,7 +44,7 @@ public final class CommandBarCoordinator {
             }
 
             // Height recompute (#22): the notch's `calculateRequiredNotchSize`
-            // reads `viewModel?.conversation.isEmpty` to pick 110 vs 320. If
+            // reads the VM's measured height via `CommandBarNotchSizing`. If
             // the notch was created before the VM existed, the initial frame
             // may be stale — ask the current screen's notch VM to refresh.
             if viewModel != nil,
