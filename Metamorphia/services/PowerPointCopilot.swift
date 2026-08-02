@@ -3229,10 +3229,10 @@ enum PowerPointCopilot {
                             set shapeName to name of shp
                         end try
                         try
-                            set leftValue to (left position of shp) as text
-                            set topValue to (top of shp) as text
-                            set widthValue to (width of shp) as text
-                            set heightValue to (height of shp) as text
+                            set leftValue to my jsonNumber(left position of shp)
+                            set topValue to my jsonNumber(top of shp)
+                            set widthValue to my jsonNumber(width of shp)
+                            set heightValue to my jsonNumber(height of shp)
                         end try
                         try
                             set textRef to text range of text frame of shp
@@ -3241,7 +3241,7 @@ enum PowerPointCopilot {
                                 set fontNameValue to name of fontRef
                             end try
                             try
-                                set fontSizeValue to (font size of fontRef) as text
+                                set fontSizeValue to my jsonNumber(font size of fontRef)
                             end try
                             try
                                 set boldValue to my jsonBool(bold of fontRef)
@@ -3253,7 +3253,7 @@ enum PowerPointCopilot {
                                 set underlineValue to my jsonBool(underline of fontRef)
                             end try
                             try
-                                set alignmentValue to (alignment of paragraph format of textRef as integer) as text
+                                set alignmentValue to my jsonNumber((alignment of paragraph format of textRef) as integer)
                             end try
                             try
                                 set fontColorValue to font color of fontRef
@@ -3312,6 +3312,21 @@ enum PowerPointCopilot {
             if value is false then return "false"
             return "null"
         end jsonBool
+
+        on jsonNumber(value)
+            try
+                if value is missing value then return "null"
+                set numberText to (value as real) as text
+                set numberText to my replaceText(",", ".", numberText)
+                if numberText is "" then return "null"
+                repeat with charRef in characters of numberText
+                    if "0123456789+-.eE" does not contain (charRef as text) then return "null"
+                end repeat
+                return numberText
+            on error
+                return "null"
+            end try
+        end jsonNumber
 
         tell application "Microsoft PowerPoint"
             set q to quote
@@ -3400,6 +3415,21 @@ enum PowerPointCopilot {
             return "null"
         end jsonBool
 
+        on jsonNumber(value)
+            try
+                if value is missing value then return "null"
+                set numberText to (value as real) as text
+                set numberText to my replaceText(",", ".", numberText)
+                if numberText is "" then return "null"
+                repeat with charRef in characters of numberText
+                    if "0123456789+-.eE" does not contain (charRef as text) then return "null"
+                end repeat
+                return numberText
+            on error
+                return "null"
+            end try
+        end jsonNumber
+
         tell application "Microsoft PowerPoint"
             set q to quote
             if (count of presentations) is 0 then return ""
@@ -3452,7 +3482,7 @@ enum PowerPointCopilot {
                     set slideRef to slide 1 of presRef
                     set slideIdx to 1
                 end try
-            end try
+            end if
             if slideIdx is 0 then return ""
 
             set slideName to ""
