@@ -110,8 +110,8 @@ public final class SmartRouter: @unchecked Sendable {
         (
             { ($0.contains("what") && $0.contains("playing")) || $0 == "now playing" ||
               $0.contains("current song") || $0.contains("what song") },
-            "music_get_current",
-            "Call music_get_current and tell the user what's currently playing in one sentence.",
+            "music_now_playing",
+            "Call music_now_playing and tell the user what's currently playing in one sentence.",
             256
         ),
         // Reminders query

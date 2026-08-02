@@ -199,7 +199,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// Canonical keyword-to-category mapping — exposed for `IntentScorer`.
     public static let intentKeywords: [(keywords: [String], categories: [ToolCategory])] = [
         (["open", "launch", "quit", "close", "switch to", "app"], [.appControl, .automation]),
-        (["music", "play", "song", "pause", "next track", "shuffle"], [.music, .automation]),
+        (["music", "play", "song", "pause", "next track", "shuffle", "album", "playlist", "artist", "track", "favorites", "now playing"], [.music, .automation]),
         (["volume", "brightness", "dark mode", "light mode", "wifi", "bluetooth", "night shift", "dnd"], [.systemSettings, .automation]),
         (["lock", "sleep", "shutdown", "restart", "log out"], [.power, .automation]),
         (["file", "folder", "document", "move", "copy", "trash", "rename", "downloads", "organize", "finder window", "current folder", "frontmost folder"], [.files, .fileContent, .fileSearch]),

@@ -81,7 +81,9 @@ public final class ResultSummaryMiddleware: AgentMiddleware {
         "create_audio": .contentCreated,
         "quick_video": .contentCreated,
         "create_podcast": .contentCreated,
-        "music_play_song": .mediaAction,
+        "music_play": .mediaAction,
+        "music_control": .mediaAction,
+        "music_favorite": .mediaAction,
     ]
 
     /// Tools that make reversible changes.

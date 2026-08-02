@@ -129,6 +129,16 @@ public enum MetamorphiaExecutors {
         (OpenAppTool(), .appControl),
         (QuitAppTool(), .appControl),
 
+        // Apple Music. `.music` was an empty category until now — intent
+        // routing selected it for "play …" prompts and handed the model
+        // nothing but `run_applescript`, so anything past play/pause meant
+        // hand-written Music.app AppleScript, and the model got it wrong.
+        (MusicPlayTool(),       .music),
+        (MusicControlTool(),    .music),
+        (MusicNowPlayingTool(), .music),
+        (MusicPlaylistsTool(),  .music),
+        (MusicFavoriteTool(),   .music),
+
         // Rank 9 — Gesture & Event Synthesis. First-class programmatic
         // control of mouse and keyboard via CGEvent, bridged from
         // ComputerLib's GestureExecutor. These replace the slow AppleScript
