@@ -319,4 +319,79 @@ final class AgentLoopTests: XCTestCase {
         let recapMessages2 = ctx1.messages.filter { $0.content?.hasPrefix("[Session Recap]") == true }
         XCTAssertEqual(recapMessages2.count, 1, "re-running beforeModel must not duplicate the recap")
     }
+
+    // MARK: - Unfulfilled promises
+
+    func testPromiseDetectorFiresOnlyOnAnnouncedWork() {
+        // Real replies from the bug report: the agent said it would act, then
+        // the turn ended with nothing done.
+        XCTAssertTrue(AgentLoop.promisesFollowUp(
+            "I'll grab current news headlines for you now.\n\nChecking web for today's top stories..."
+        ))
+        XCTAssertTrue(AgentLoop.promisesFollowUp(
+            "I can check your Calendar for you. Let me pull up what's coming up."
+        ))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("One moment."))
+
+        // A clarifying question is a legitimate place to stop, even though it
+        // contains "I'll pull the current stories".
+        XCTAssertFalse(AgentLoop.promisesFollowUp(
+            "I don't have headlines without more info. What do you mean — news, your email, "
+            + "your Mac's notifications, or a specific site? Tell me the source and I'll pull "
+            + "the current stories."
+        ))
+        // Offers and requests are not promises.
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Opened Safari. Let me know if you want a specific page."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("I'll need the file path before I can move it."))
+        // A real answer is an answer however it is phrased.
+        XCTAssertFalse(AgentLoop.promisesFollowUp("It's 10 AM."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp(String(repeating: "I'll do it. ", count: 60)))
+    }
+
+    func testAnnouncedWorkContinuesInsteadOfEndingTheTurn() async {
+        let registry = ToolRegistry()
+        registry.register(EchoTool(name: "web_search", response: "Top story: ..."), category: .web)
+
+        let service = ScriptedService(responses: [
+            makeResponse(text: "I'll grab current news headlines for you now."),  // promise, no tool
+            makeResponse(toolCalls: [makeToolCall(name: "web_search")]),          // nudged into acting
+            makeResponse(text: "Here are today's headlines: ..."),
+        ])
+
+        let loop = AgentLoop(service: service, registry: registry, middlewareChain: MiddlewareChain())
+        let outcome = await loop.submit(command: "news", systemPrompt: "sys")
+
+        XCTAssertEqual(outcome.toolsUsed, ["web_search"], "the promised tool call must actually happen")
+        XCTAssertTrue(
+            outcome.text.hasPrefix("I'll grab current news headlines for you now."),
+            "what the model already said must survive into the reply: \(outcome.text)"
+        )
+        XCTAssertTrue(
+            outcome.text.hasSuffix("Here are today's headlines: ..."),
+            "the answer must be appended after the announcement: \(outcome.text)"
+        )
+    }
+
+    func testRepeatedAnnouncementsStopAtTheNudgeCeiling() async {
+        // A model that only ever narrates must still terminate, and must not
+        // burn the whole iteration budget doing it.
+        let service = ScriptedService(responses: (0..<8).map { _ in
+            makeResponse(text: "One moment, pulling that up.")
+        })
+
+        let loop = AgentLoop(service: service, registry: ToolRegistry(), middlewareChain: MiddlewareChain())
+        let outcome = await loop.submit(command: "do the thing", systemPrompt: "sys")
+
+        XCTAssertEqual(outcome.iterations, 3, "two nudges, then the loop gives up and answers")
+        XCTAssertFalse(outcome.text.isEmpty)
+    }
+
+    func testAnAnswerWithNoPromiseStillEndsInOneIteration() async {
+        let service = ScriptedService(responses: [makeResponse(text: "It's 10 AM.")])
+        let loop = AgentLoop(service: service, registry: ToolRegistry(), middlewareChain: MiddlewareChain())
+        let outcome = await loop.submit(command: "time?", systemPrompt: "sys")
+
+        XCTAssertEqual(outcome.iterations, 1)
+        XCTAssertEqual(outcome.text, "It's 10 AM.")
+    }
 }

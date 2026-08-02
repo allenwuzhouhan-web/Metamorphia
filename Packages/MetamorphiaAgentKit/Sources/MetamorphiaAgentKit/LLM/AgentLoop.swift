@@ -277,6 +277,17 @@ public actor AgentLoop {
         var iterations = 0
         let maxIters = complexity.maxIterations
 
+        // Text-only replies that only *announce* work ("I'll pull that up…")
+        // used to end the turn on the spot, leaving the user holding a promise
+        // and nothing else. We push the model to actually make the call and
+        // keep what it already said, so the answer arrives as a second part of
+        // the same reply. Bounded at `maxContinuationNudges` — a model that
+        // narrates instead of acting still terminates, and cannot turn the
+        // allowance into an endless stream of "one moment".
+        var continuationNudges = 0
+        let maxContinuationNudges = 2
+        var promisedText = ""
+
         // Capture spend at task start so we can enforce a PER-TASK ceiling,
         // not cumulative daily spend. The cost tracker records globally, so we
         // diff against this snapshot every iteration.
@@ -420,7 +431,27 @@ public actor AgentLoop {
 
             // If no tool calls, we're done — keep the text as the final answer.
             guard let toolCalls = response.toolCalls, !toolCalls.isEmpty else {
-                finalText = response.text ?? "Done."
+                let text = response.text ?? "Done."
+                // …unless the model only promised to act. That is not an
+                // answer, so treat it as the first part of the reply and go
+                // round again instead of stopping with the work undone.
+                if continuationNudges < maxContinuationNudges,
+                   Self.promisesFollowUp(text),
+                   !Task.isCancelled {
+                    continuationNudges += 1
+                    promisedText = promisedText.isEmpty ? text : promisedText + "\n\n" + text
+                    messages.append(response.rawMessage)
+                    messages.append(ChatMessage(role: "system", content: Self.unfulfilledPromiseNudge))
+                    ctx.messages = messages
+                    middlewareChain.syncStorage(from: ctx)
+                    trace?.append(TraceEntry(kind: .retry(
+                        toolName: "(none)",
+                        attempt: continuationNudges,
+                        reason: "Announced work without calling a tool"
+                    )))
+                    continue outer
+                }
+                finalText = text
                 middlewareChain.syncStorage(from: ctx)
                 break
             }
@@ -508,6 +539,14 @@ public actor AgentLoop {
 
         trace?.endTime = Date()
         let cancelled = Task.isCancelled || finalText == "Task cancelled."
+
+        // The transcript renders one bubble per turn from `finalText`, so the
+        // announcement the model already streamed has to be carried into it —
+        // otherwise "I'll grab the headlines" vanishes and the answer appears
+        // without the beat that led to it.
+        if !promisedText.isEmpty, !cancelled, !finalText.isEmpty, !finalText.hasPrefix("Error:") {
+            finalText = promisedText + "\n\n" + finalText
+        }
 
         if cancelled {
             trace?.finalOutcome = .cancelled
@@ -735,6 +774,44 @@ public actor AgentLoop {
         return out
     }
 
+    // MARK: - Unfulfilled Promises
+
+    static let unfulfilledPromiseNudge = """
+    You just told the user you were about to do something, but you called no \
+    tool, so nothing happened. Do it now: call the tool that fulfils what you \
+    promised, or — if no available tool can — answer directly from what you \
+    know. Do not restate the promise, do not say you are checking, and do not \
+    announce another step. The user has already read what you said; continue \
+    from there with the result itself.
+    """
+
+    /// True when a text-only reply merely *announces* work rather than doing or
+    /// answering it — "I'll grab the headlines", "Let me pull that up".
+    ///
+    /// Deliberately narrow, because a false positive costs a wasted round trip:
+    ///   - long replies are real answers, however they are phrased;
+    ///   - anything containing a question mark is asking the user something,
+    ///     which is a legitimate place for a turn to end;
+    ///   - "let me know" / "I'll need" are offers and requests, not promises.
+    static func promisesFollowUp(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 400 else { return false }
+
+        let lowered = trimmed.lowercased()
+        if lowered.contains("?") { return false }
+
+        let notPromises = ["let me know", "i'll need", "i would need", "i'd need", "i cannot", "i can't"]
+        if notPromises.contains(where: { lowered.contains($0) }) { return false }
+
+        let promises = [
+            "i'll ", "i will ", "let me ", "i'm going to ", "i am going to ",
+            "give me a moment", "one moment", "hang on", "stand by", "on it",
+            "checking ", "looking up", "looking for", "pulling up", "pulling ",
+            "grabbing ", "fetching ", "searching ", "coming right up",
+        ]
+        return promises.contains { lowered.contains($0) }
+    }
+
     // MARK: - Transient Error Classification
 
     private static func isTransientError(_ s: String) -> Bool {
@@ -799,7 +876,9 @@ public actor AgentLoop {
         "capture_screen": "Looking", "ocr_image": "Reading screen",
         "open_url": "Opening URL", "open_url_in_safari": "Opening Safari",
         "search_web": "Searching", "dictionary_lookup": "Looking up",
-        "music_play_song": "Playing", "music_pause": "Pausing",
+        "music_play": "Playing", "music_control": "Music",
+        "music_now_playing": "Now playing", "music_playlists": "Reading playlists",
+        "music_favorite": "Favoriting",
         "mcp__browseruse__browser_navigate": "Browsing web",
         "mcp__browseruse__browser_get_state": "Reading page",
         "mcp__browseruse__browser_click": "Clicking",
