@@ -3,8 +3,8 @@ import SwiftUI
 /// The "set aside" state for the AI command bar. Collapses the open notch
 /// down to idle-height while the agent run continues in the background.
 /// Layout, left to right:
-///   - 8pt pulse dot (blue while running, solid green once the run finishes
-///     while minimized)
+///   - 8pt STATIC dot (accent while running, solid green once the run
+///     finishes while minimized — never animated)
 ///   - 4pt spacer
 ///   - live status label (80pt, ellipsized)
 ///   - 4pt spacer
@@ -62,34 +62,16 @@ struct NotchMinimizedView: View {
         .accessibilityLabel("AI task in progress — tap to expand")
     }
 
-    // MARK: - Pulse dot
+    // MARK: - Status dot
 
-    @State private var pulsePhase = false
-
+    /// STATIC by design — no pulse, no ring animation (removed 2026-08-05 at
+    /// the user's request: a working agent must not animate at them). The
+    /// color alone carries the state: accent while running, green when a run
+    /// finished while set aside.
     private var pulseDot: some View {
         Circle()
             .fill(dotColor)
             .frame(width: 8, height: 8)
-            .overlay(
-                Circle()
-                    .stroke(dotColor.opacity(0.35), lineWidth: 4)
-                    .opacity(shouldPulse ? 1 : 0)
-                    .scaleEffect(shouldPulse && pulsePhase ? 2.6 : 1)
-                    .animation(
-                        shouldPulse
-                            ? .easeInOut(duration: 1.0).repeatForever(autoreverses: true)
-                            : .default,
-                        value: pulsePhase
-                    )
-            )
-            .onAppear {
-                pulsePhase = true
-            }
-    }
-
-    private var shouldPulse: Bool {
-        guard let vm = commandVM else { return false }
-        return vm.isProcessing
     }
 
     private var dotColor: Color {

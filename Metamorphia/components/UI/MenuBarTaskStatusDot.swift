@@ -26,9 +26,6 @@ final class MenuBarTaskStatusStore: ObservableObject {
     static let shared = MenuBarTaskStatusStore()
 
     @Published private(set) var status: MenuBarTaskStatus = .succeeded
-    /// Mirrors AICommandViewModel.lastResultSummary so ContentView can subscribe
-    /// without holding a direct reference to the view model.
-    @Published private(set) var lastResultSummary: String?
 
     private init() {}
 
@@ -39,11 +36,6 @@ final class MenuBarTaskStatusStore: ObservableObject {
         let next = MenuBarTaskStatus(inputBarState: inputBarState)
         guard next != status else { return }
         status = next
-    }
-
-    func updateResultSummary(_ summary: String?) {
-        guard summary != lastResultSummary else { return }
-        lastResultSummary = summary
     }
 }
 

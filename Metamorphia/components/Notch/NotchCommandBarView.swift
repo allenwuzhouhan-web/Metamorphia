@@ -38,11 +38,6 @@ struct NotchCommandBarView: View {
     /// as its own event.
     private static let quickFade = Animation.easeOut(duration: 0.2)
 
-    /// One tap on the send button starts exactly one run: latched until the
-    /// awaited `viewModel.submit` returns, closing the double-fire window
-    /// before the VM flips to `.processing`.
-    @State private var submitInFlight = false
-
     init(viewModel: AICommandViewModel) {
         self.viewModel = viewModel
     }
@@ -120,6 +115,12 @@ struct NotchCommandBarView: View {
             if isEditable(viewModel.inputBarState) {
                 DispatchQueue.main.async { inputFocused = true }
             }
+        }
+        // Typing while the agent is working means the question sent a moment
+        // ago wasn't the whole question. Hold its answer back.
+        .onChange(of: viewModel.currentInput) { _, draft in
+            guard !draft.isEmpty else { return }
+            viewModel.noteContinuedTyping()
         }
         .onExitCommand {
             if case .voiceListening = viewModel.inputBarState {
@@ -257,7 +258,7 @@ struct NotchCommandBarView: View {
             if isEditable(viewModel.inputBarState) {
                 ZStack(alignment: .topLeading) {
                     if viewModel.currentInput.isEmpty {
-                        Text("Ask Metamorphia")
+                        Text(inputPlaceholder)
                             .font(.system(size: 16, weight: .regular))
                             .foregroundStyle(.white.opacity(0.28))
                             .padding(.top, 3)
@@ -404,8 +405,21 @@ struct NotchCommandBarView: View {
     private func isEditable(_ state: InputBarState) -> Bool {
         switch state {
         case .ready, .thoughtRecall, .result, .error: return true
+        // The field stays live for the whole run. Typing while the agent
+        // works is how the user finishes a thought they sent too early —
+        // `ContinuedThought` holds the reply back and folds the next query
+        // into the same answer. Losing the field mid-run made that
+        // impossible. The status label moves to the placeholder.
+        case .processing, .planning, .executing, .streaming: return true
         default: return false
         }
+    }
+
+    /// Placeholder text for the empty field: the run's status while the agent
+    /// is working, the standing invitation otherwise.
+    private var inputPlaceholder: String {
+        let status = CommandBarStateHelpers.statusText(for: viewModel.inputBarState)
+        return status.isEmpty ? "Ask Metamorphia" : status
     }
 
     private var hasDraft: Bool {
@@ -457,17 +471,33 @@ struct NotchCommandBarView: View {
     @ViewBuilder
     private var trailingControls: some View {
         if viewModel.isProcessing {
-            // The send arrow's slot becomes the Siri working cluster for the
-            // whole run; a click on it still stops.
-            Button {
-                Task { await viewModel.cancel() }
-            } label: {
-                SiriThinkingIndicator(diameter: 24)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Circle())
+            HStack(spacing: 8) {
+                // The send arrow's slot becomes the Siri working cluster for
+                // the whole run; a click on it still stops.
+                Button {
+                    Task { await viewModel.cancel() }
+                } label: {
+                    SiriThinkingIndicator(diameter: 24)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Stop")
+
+                // A draft typed mid-run is the rest of the same thought, so
+                // it needs a way out that isn't the Return key alone.
+                if hasDraft {
+                    Button(action: submit) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.black.opacity(0.85))
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.white.opacity(0.92)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Send")
+                }
             }
-            .buttonStyle(.plain)
-            .help("Stop")
             .transition(.scale(scale: 0.6).combined(with: .opacity))
         } else if isEditable(viewModel.inputBarState) {
             // Mic + send exist only alongside the editable field. In the
@@ -524,13 +554,17 @@ struct NotchCommandBarView: View {
     // MARK: - Helpers
 
     private func submit() {
-        guard !submitInFlight, isEditable(viewModel.inputBarState) else { return }
+        guard isEditable(viewModel.inputBarState) else { return }
         let prompt = viewModel.currentInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
-        submitInFlight = true
+        // Clear synchronously rather than waiting for `submit` to do it on
+        // the next runloop hop: a second Return in the same frame would
+        // otherwise read the same draft and send it twice. A mid-run submit
+        // is legitimate now (it folds into the thought), so the old
+        // in-flight latch can't be the guard against that.
+        viewModel.currentInput = ""
         Task {
-            await viewModel.submit(prompt: prompt, systemPrompt: systemPromptForContext())
-            submitInFlight = false
+            await viewModel.submitTyped(prompt: prompt, systemPrompt: systemPromptForContext())
         }
     }
 

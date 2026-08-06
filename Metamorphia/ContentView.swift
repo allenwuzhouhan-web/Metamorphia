@@ -53,9 +53,6 @@ struct ContentView: View {
     @ObservedObject var extensionLiveActivityManager = ExtensionLiveActivityManager.shared
     // Continuum Phase 7: meeting pre-brief.
     @ObservedObject var calendarLens = CalendarLens.shared
-    // Agent presence: subscribe so the Pulse branch re-evaluates when
-    // isProcessing or lastResultSummary changes while the notch is closed.
-    @ObservedObject var agentStatusStore = MenuBarTaskStatusStore.shared
     @ObservedObject var extensionNotchExperienceManager = ExtensionNotchExperienceManager.shared
     @ObservedObject var localSendService = LocalSendService.shared
     @State private var downloadManager = DownloadManager.shared
@@ -847,18 +844,6 @@ struct ContentView: View {
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && calendarLens.upcomingBrief != nil && !doNotDisturbManager.isDoNotDisturbActive && !vm.hideOnClosed {
                           // Continuum Phase 7: meeting pre-brief flash.
                           MeetingBriefLiveActivity()
-                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (agentStatusStore.status == .inProgress || agentStatusStore.lastResultSummary != nil) && !vm.hideOnClosed {
-                          // The Pulse: transient agent presence. Renders ONLY while the
-                          // agent is working and is mutually exclusive with the idle
-                          // face below (this branch wins, suppressing the face). When
-                          // the agent goes idle the chain falls through to the face.
-                          // agentStatusStore (an @ObservedObject) drives the re-render;
-                          // AgentPresenceLiveActivity's own @ObservedObject on the VM
-                          // drives its internal posture / chip updates.
-                          if let agentVM = CommandBarCoordinator.shared.viewModel {
-                              AgentPresenceLiveActivity(agentViewModel: agentVM)
-                                  .transition(.blurReplace.animation(.interactiveSpring(dampingFraction: 1.2)))
-                          }
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           MetamorphiaFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
                       } else if vm.notchState == .open {
@@ -1034,26 +1019,11 @@ struct ContentView: View {
               .opacity(abs(gestureProgress) > 0.3 ? min(abs(gestureProgress * 2), 0.8) : 1)
               .animation(.smooth(duration: 0.3), value: coordinator.currentView)
           }
-          // Closed-notch agent indicator (integration #5): when an agent run is
-          // streaming with the notch closed, surface a small pulsing dot in the
-          // right region. This composes ON TOP of whatever closed-notch live
-          // activity is already showing (music/timer/recording/etc.) instead of
-          // stealing a mutually-exclusive branch in the chain above. Hit testing
-          // is disabled so it never intercepts the closed-notch tap gesture —
-          // tapping the notch still opens it, where the command bar lives.
-          //
-          // The show/hide gate on `isProcessing` lives inside
-          // `AgentRunningLiveActivity` (which @ObservedObject's the view model),
-          // so the dot reacts to streaming state without ContentView having to
-          // observe the AICommandViewModel itself.
-          .overlay(alignment: .trailing) {
-              if vm.notchState == .closed && !vm.hideOnClosed && !lockScreenManager.isLocked,
-                 let agentViewModel = CommandBarCoordinator.shared.viewModel {
-                  AgentRunningLiveActivity(agentViewModel: agentViewModel)
-                      .frame(width: 40, height: vm.effectiveClosedNotchHeight + (isHovering ? 8 : 0))
-                      .allowsHitTesting(false)
-              }
-          }
+          // Deliberately NO closed-notch presence while an agent run is in
+          // flight: no pulsing dot, no orb, no result chip (removed 2026-08-05
+          // at the user's request — a working agent must not expand the notch
+          // or animate at the user). Run state is visible by opening the bar,
+          // in the minimized set-aside view, and in the menu-bar dot.
       }
 
     /// Fallback view for the command-bar tab when the agent view model has

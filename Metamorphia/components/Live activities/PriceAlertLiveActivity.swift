@@ -4,7 +4,7 @@
  *
  * Renders one row: ticker + delta, tinted green for rising / red for falling.
  * No side squircle, no verbose state text. Matches the Apple-ecosystem
- * register of the existing AgentRunningLiveActivity / PrivacyLiveActivity
+ * register of the existing PrivacyLiveActivity
  * indicators. Suppressed entirely during Do Not Disturb.
  */
 

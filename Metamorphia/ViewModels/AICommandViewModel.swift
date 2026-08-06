@@ -207,14 +207,8 @@ public final class AICommandViewModel: ObservableObject {
     /// back down or a new turn arrives.
     @Published public private(set) var isResponseCompacted: Bool = false
     /// Set when an agent run completes while the notch is minimized. Drives
-    /// the minimized view's pulse dot color (blue pulsing → solid green).
+    /// the minimized view's static dot color (accent → solid green).
     @Published public var hasUnseenCompletion: Bool = false
-
-    /// Brief glanceable summary of the last completed run ("Done · 3 edits"),
-    /// shown as the Pulse result chip for ~2s after a turn finishes. Nil while
-    /// idle/running. Computed from `AgentLoop.Outcome.toolsUsed`; cleared at the
-    /// start of the next submit.
-    @Published public private(set) var lastResultSummary: String?
 
     /// Files the user has dragged onto the command bar, pending injection into
     /// the next submitted prompt. Cleared after each submission. Not persisted.
@@ -249,9 +243,27 @@ public final class AICommandViewModel: ObservableObject {
     /// post-processing).
     private var lastAutoExportedTurnID: UUID?
 
-    /// Token used to cancel a stale `lastResultSummary` clear task when a new
-    /// submit arrives before the 2s linger period expires.
-    private var lingerToken: UUID?
+    // MARK: - Continued thought
+
+    /// Gate that decides when a finished answer is allowed to appear, and
+    /// folds queries typed in quick succession into a single run. See
+    /// ``ContinuedThought``.
+    let thought = ContinuedThought()
+
+    /// The user typed while a run was open — hold its answer back until they
+    /// either finish the thought or fall quiet. Called from the command bar
+    /// on every keystroke; a no-op unless a run is open.
+    public func noteContinuedTyping() {
+        thought.hold()
+    }
+
+#if canImport(MetamorphiaAgentKit)
+    /// Terminal display events that arrived while the thought was open,
+    /// awaiting release. Replayed in arrival order by ``flushParkedDisplay``
+    /// so the delayed reveal produces exactly the state the live path would
+    /// have, only later.
+    private var parkedDisplay: [AgentDisplayEvent] = []
+#endif
 
 
     // MARK: - T7: Research / browser-choice sentinels
@@ -290,6 +302,18 @@ public final class AICommandViewModel: ObservableObject {
         You are Metamorphia, an AI assistant on macOS. Use the available \
         tools to fulfill the user's request. Be concise — the user sees \
         your reply in a compact bar.
+
+        ## Saying is not doing
+        - Text performs nothing. The ONLY way to act is a tool call in THIS \
+        response. Never write "Opening it now", "Let me pull that up", or \
+        any claim that you will do or are doing something unless the tool \
+        call that performs it is part of the same response.
+        - Do the work first, then reply. If you catch yourself describing a \
+        next step, stop and call the tool instead — the text comes after \
+        the last result is in hand.
+        - "Pull up", "show me", "bring up" mean OPEN the thing, not merely \
+        find it. Finding the file is half the job; the turn is not done \
+        until it is open on screen.
 
         ## Read the SCOPE line before you answer
         - Bounded tool results open with a line starting `SCOPE —`. It says \
@@ -331,10 +355,17 @@ public final class AICommandViewModel: ObservableObject {
         NATIVE tool, never a web page: `maps_directions` / `maps_search` for \
         routes and places (never maps.apple.com or Google Maps in a browser), \
         `create_reminder` / `list_reminders` for Reminders, \
-        `create_apple_note` for Notes, `compose_mail` for Mail, \
-        `send_imessage` for Messages, `contacts_search` for Contacts, \
-        `spotlight_search` to find files by name or content, and \
-        `read_metamorphia_calendar` for Calendar.
+        `create_apple_note` for Notes, `send_imessage` for Messages, \
+        `contacts_search` for Contacts, `spotlight_search` to find files by \
+        name or content.
+        - Mail: `list_mail_inbox` / `search_mail` to see what's there, \
+        `read_mail_message` (by the id in the listing) to read one, \
+        `reply_to_mail` to draft a reply in-thread, `compose_mail` for a new \
+        draft. Read the actual message before advising about it — a subject \
+        line is not the email.
+        - Calendar: `read_metamorphia_calendar` to look (event ids are in the \
+        output), `create_calendar_event` / `update_calendar_event` / \
+        `delete_calendar_event` to change it.
         - The user's own Shortcuts are callable: `list_apple_shortcuts` to \
         see them, `run_apple_shortcut` to run one. Check there before \
         building an automation from scratch.
@@ -343,6 +374,27 @@ public final class AICommandViewModel: ObservableObject {
         error screenshots, signs), `photos_export` to pull files out, and \
         `photos_open_in_app` for subject searches ("dogs", "beach", a \
         person) — Apple's face/scene index lives only inside the Photos app.
+
+        ## Think like a secretary
+        - Whenever an event, invitation, deadline, or dated commitment \
+        surfaces — in an email, a message, a document, or the conversation — \
+        and the user asks about it ("should I go?", "sign me up?", "does \
+        this work?"), check the calendar for that date with \
+        `read_metamorphia_calendar` BEFORE advising. Checking the schedule \
+        is YOUR job; never hand it back with "if it fits your schedule".
+        - Name conflicts concretely: "the Aug 18 tour overlaps your 14:00 \
+        design review", not "you may have something that day".
+        - When there is a conflict and the user must or wants to attend the \
+        new thing, judge which commitment can move before proposing a fix. \
+        NOT flexible: anything with their boss or manager, interviews, \
+        flights, medical appointments, other people's events they merely \
+        attend. Usually flexible: solo work blocks they created, tentative \
+        plans, errands, recurring items that survive skipping a week. \
+        Unsure which is which — ask, in one short question.
+        - Offer the fix, not just the diagnosis: propose moving the flexible \
+        event to a specific free slot you can see on that day, and once the \
+        user agrees, make the move with `update_calendar_event`. Never move \
+        or delete an event the user has not approved moving.
 
         ## Browser
         - The user's browser is GOOGLE CHROME. Open pages with `open_url` \
@@ -359,7 +411,10 @@ public final class AICommandViewModel: ObservableObject {
 
         ## Output formatting
         - Keep every reply under 150 words. No exceptions — compress, don't \
-        truncate. Simple abbreviations are fine (e.g., approx., vs., info).
+        truncate. Simple abbreviations are fine (e.g., approx., vs., info). \
+        The cap limits words, never actions: a short promise is not a \
+        shorter version of the result. Finish the tool calls, then write \
+        the short reply.
         - Write so it's effortless to read: short sentences, everyday words, \
         one idea per sentence. Plain language is not dumbed-down language — \
         big ideas stated simply beat small ideas stated fancily.
@@ -498,8 +553,92 @@ public final class AICommandViewModel: ObservableObject {
     /// so the conversation history reflects what the user actually typed.
     /// `sessionID` — when non-nil (phone-originated turn), arms throttled
     /// interim TurnResult writes so the iPhone sees partial text live.
+    ///
+    /// Runs inside whatever ``ContinuedThought`` is already open — modes
+    /// re-enter here mid-turn, and a mode's answer is still the answer to the
+    /// query the user typed. Only ``submitTyped(prompt:systemPrompt:)`` opens
+    /// a thought of its own.
     public func submit(prompt: String, systemPrompt: String, sessionID: String? = nil) async {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        await performSubmit(
+            prompt: prompt,
+            systemPrompt: systemPrompt,
+            sessionID: sessionID,
+            generation: thought.generation
+        )
+    }
+
+    /// Submit a query the user just typed into the command bar.
+    ///
+    /// Typed queries coalesce. One sent while a previous one is still open —
+    /// running, or finished but held back because the user kept typing —
+    /// doesn't become a second turn: it supersedes that run, and both queries
+    /// are answered together by the run it starts. See ``ContinuedThought``.
+    public func submitTyped(prompt: String, systemPrompt: String) async {
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        if thought.isOpen {
+            await supersedeOpenRun()
+        }
+        thought.open(prompt: prompt)
+        let generation = thought.generation
+
+        await performSubmit(
+            prompt: prompt,
+            systemPrompt: systemPrompt,
+            sessionID: nil,
+            generation: generation
+        )
+
+        // Close only what we opened. A successor may have folded this run
+        // into its own thought while we were awaiting, and that thought owns
+        // the gate now.
+        if thought.generation == generation {
+            thought.close()
+        }
+    }
+
+    /// Cancel the run the user just superseded and strip its turn of anything
+    /// that claims to still be working. The prompt bubble stays — they did
+    /// ask it — but the answer belongs to the folded run below it.
+    private func supersedeOpenRun() async {
+        await loop.cancelInFlight()
+        // Anything the superseded run parked was its own ending. That answer
+        // is being thrown away, so its ending must not replay into the turn
+        // that replaces it.
+        parkedDisplay.removeAll()
+        if let idx = conversation.indices.last, conversation[idx].isStreaming {
+            conversation[idx].isStreaming = false
+            // Whatever it had started to say is not the answer to the thought
+            // the user is still writing. Strip it back to the bare question.
+            conversation[idx].result = ""
+            conversation[idx].toolPills = []
+            conversation[idx].richContent = nil
+        }
+        // A query cut off during its pre-flight work never got as far as
+        // appending its turn. Its bubble is owed either way — it is one of
+        // the questions the folded run is about to answer.
+        for pending in thought.promptsAwaitingBubbles {
+            conversation.append(Turn(
+                prompt: pending, result: "", toolPills: [], isStreaming: false
+            ))
+        }
+        thought.markPromptsRendered()
+        capConversation()
+    }
+
+    /// True once the user has submitted again: anything this run produces
+    /// from here on would paint over a newer turn.
+    private func isSuperseded(_ generation: Int) -> Bool {
+        thought.generation != generation
+    }
+
+    private func performSubmit(
+        prompt: String,
+        systemPrompt: String,
+        sessionID: String?,
+        generation: Int
+    ) async {
         FreezeDiagnostics.mark("submit:start")
 
         // Feedback within one frame of send: clear the field and flip to
@@ -755,6 +894,12 @@ public final class AICommandViewModel: ObservableObject {
             return
         }
 
+        // The copilot pre-flight probes above are not cancellable, so a query
+        // submitted while they ran leaves two of these in flight. Everything
+        // past this point mutates shared UI state; the superseded one stops
+        // here rather than appending a second turn and stealing the run.
+        guard !isSuperseded(generation) else { return }
+
         // T7: Research / browser-task detection. Runs AFTER ModeRouter so
         // `/learning research quantum tunneling` is handled as a mode, not
         // intercepted as a research card. Fast-paths out if the prompt already
@@ -796,8 +941,6 @@ public final class AICommandViewModel: ObservableObject {
         lastExecutingToolName = ""
         lastExecutingStep = 0
         lastExecutingTotal = 0
-        lastResultSummary = nil
-        MenuBarTaskStatusStore.shared.updateResultSummary(nil)
         // New turn — if the user had compacted the bar reading the previous
         // reply, bring it back to full size so they see the fresh stream.
         if isResponseCompacted {
@@ -835,6 +978,8 @@ public final class AICommandViewModel: ObservableObject {
         // on iteration 0. Suppressed when the focused field is sensitive.
         await prefetchRetraceRecall(for: agentPrompt)
 
+        guard !isSuperseded(generation) else { return }
+
         let functionSpec = FunctionDetector.detect(in: agentPrompt)
         let turn = Turn(
             prompt: prompt, result: "", toolPills: [], isStreaming: true,
@@ -842,6 +987,7 @@ public final class AICommandViewModel: ObservableObject {
         )
         conversation.append(turn)
         capConversation()
+        thought.markPromptsRendered()
 
         let chainedSystemPrompt = injectSkillBodies(
             base: systemPrompt,
@@ -878,11 +1024,20 @@ public final class AICommandViewModel: ObservableObject {
         if let sid = sessionID {
             priorMessages = await loop.loadMessages(sessionId: sid)
         } else {
-            priorMessages = persistence?.previousChatMessages() ?? []
+            // The queries folded into this run are already in the command
+            // below; leaving them in the history too shows them to the model
+            // twice, the second time as questions it apparently ignored.
+            priorMessages = thought.trimmingFoldedPrompts(
+                persistence?.previousChatMessages() ?? []
+            )
         }
 
         let commandWithAttachments: String
-        var sections: [String] = [agentPrompt]
+        // A folded thought replaces the prompt with all of its queries at
+        // once. Everything else in this turn — skill bodies, copilot routes,
+        // attachments — was resolved from the newest query, which is the one
+        // that carries the user's finished intent.
+        var sections: [String] = [thought.foldedCommand() ?? agentPrompt]
         if let powerPointFinishRoute {
             sections.append(powerPointFinishRoute.commandContextBlock)
         }
@@ -935,6 +1090,15 @@ public final class AICommandViewModel: ObservableObject {
             runSessionId: sessionID
         )
         FreezeDiagnostics.mark("submit:agentLoop:done")
+
+        // The answer exists; whether the user is ready to see it is another
+        // question. Waits out the reveal floor, then any hold the user's
+        // typing has latched. Returns early once superseded — the successor's
+        // run owns the turn, and writing into it here would answer a question
+        // that has already been rewritten.
+        await thought.waitForReveal()
+        guard !isSuperseded(generation) else { return }
+        flushParkedDisplay()
 
         if sessionID != nil {
             remoteStreamSessionID = nil
@@ -1126,24 +1290,10 @@ public final class AICommandViewModel: ObservableObject {
         liveStatus = nil
         streamingBuffer = ""
 
-        // Pulse result chip — set a brief glanceable summary so the Pulse
-        // lingers with a "Done" chip for ~2s after the run finishes.
-        if !outcome.wasCancelled && errorMessage == nil {
-            let edits = outcome.toolsUsed.filter {
-                $0 == "edit_file" || $0 == "write_file"
-            }.count
-            let summary = edits > 0 ? "Done · \(edits) edit\(edits == 1 ? "" : "s")" : "Done"
-            lastResultSummary = summary
-            MenuBarTaskStatusStore.shared.updateResultSummary(summary)
-            let turnToken = UUID()
-            lingerToken = turnToken
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(2))
-                guard let self, self.lingerToken == turnToken else { return }
-                self.lastResultSummary = nil
-                MenuBarTaskStatusStore.shared.updateResultSummary(nil)
-            }
-        }
+        // Deliberately NO closed-notch "Done" chip here — the Pulse surface
+        // was removed 2026-08-05 at the user's request (a finishing run must
+        // not expand the notch to announce itself). The transcript holds the
+        // result; the minimized dot and menu-bar dot stay passive.
 
         // Chain observer — surface the "save as skill" banner when this run
         // crossed the "long workflow" threshold. Runs only on successful
@@ -1251,6 +1401,13 @@ public final class AICommandViewModel: ObservableObject {
 
     public func cancel() async {
         await loop.cancelInFlight()
+        // Stop means stop: a reply being held back for the rest of a thought
+        // is discarded with the run that produced it, not released.
+        thought.close()
+        parkedDisplay.removeAll()
+        if let idx = conversation.indices.last {
+            conversation[idx].isStreaming = false
+        }
         inputBarState = .ready
         liveStatus = nil
         streamingBuffer = ""
@@ -1310,6 +1467,34 @@ public final class AICommandViewModel: ObservableObject {
         if AppDelegate.shared?.vm.notchState == .minimized {
             hasUnseenCompletion = true
         }
+    }
+
+    /// Land a finished BACKGROUND run (AgentScheduler via BackgroundResultQueue)
+    /// in the transcript without any of the live-run machinery: no
+    /// `inputBarState` transition, no `CommandBarCoordinator.summon()` (which
+    /// activates the app and steals focus), and no trip through the display
+    /// sink — whose empty-conversation guard would silently drop it. The next
+    /// time the user opens the bar, the turn is simply there.
+    @MainActor
+    public func appendBackgroundTurn(
+        taskTitle: String,
+        body: String,
+        richContent: RichTurnContent? = nil,
+        isError: Bool = false
+    ) {
+        let turn = Turn(
+            prompt: "⏰ \(taskTitle)",
+            result: body,
+            toolPills: [],
+            isStreaming: false,
+            richContent: richContent,
+            isStaged: false,
+            isError: isError,
+            trace: nil
+        )
+        conversation.append(turn)
+        capConversation()
+        hasUnseenCompletion = true
     }
 
     @MainActor
@@ -1573,7 +1758,9 @@ public final class AICommandViewModel: ObservableObject {
         browser: navigate to each page and read it with `browser_get_state` \
         rather than falling back to `fetch_url_content` or `search_web`, \
         even when a fetch would be faster — being able to see the work is \
-        the point. Narrate briefly before each significant action.
+        the point. Narrate briefly, but only in the same response as the \
+        tool call it describes — the words and the action ship together. \
+        Never send narration alone and end the turn.
         - Do NOT call `browser_close_session` when you finish. Leave the \
         window open on the last meaningful page so the user can look at it.
         """ : """
@@ -1871,6 +2058,12 @@ public final class AICommandViewModel: ObservableObject {
         self.isStubMode = true
         self.currentAgent = AgentRegistry.shared.loadPersistedActive()
     }
+    /// No agent to coalesce runs for in this build — typed queries take the
+    /// same path as any other.
+    public func submitTyped(prompt: String, systemPrompt: String) async {
+        await submit(prompt: prompt, systemPrompt: systemPrompt)
+    }
+
     public func submit(prompt: String, systemPrompt: String) async {
         // Package not linked yet — placeholder for compile-in-isolation.
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -2027,6 +2220,12 @@ public final class AICommandViewModel: ObservableObject {
         // on the emptied bar and its late result lands in whatever turn the
         // user creates next.
         Task { await loop.cancelInFlight() }
+        // Whatever thought was mid-flight died with the transcript; a held
+        // answer must not surface into the fresh conversation.
+        thought.close()
+#if canImport(MetamorphiaAgentKit)
+        parkedDisplay.removeAll()
+#endif
         conversation.removeAll()
         protectedTerminalTurnIDs.removeAll()
         attachedFiles.removeAll()
@@ -2509,102 +2708,144 @@ extension AICommandViewModel: AgentProgressSink {
 
 // MARK: - AgentDisplayStateSink
 
+private extension AgentDisplayEvent {
+    /// Events that take the turn out of its working state — they stop the
+    /// typing indicator and hand the transcript a final answer. These are the
+    /// ones a held thought must delay; the rest only decorate a run already
+    /// visibly in progress.
+    var endsTheTurn: Bool {
+        switch self {
+        case .result, .error, .cancelled, .ready: return true
+        case .processing, .streaming, .executing: return false
+        }
+    }
+}
+
 extension AICommandViewModel: AgentDisplayStateSink {
     public nonisolated func emit(_ event: AgentDisplayEvent) async {
         await MainActor.run {
-            // An empty transcript means any arriving run event is a stale
-            // echo of a cancelled run — every live run appends its turn at
-            // submit time. `.ready` still passes: it IS the reset state.
-            if self.conversation.isEmpty {
-                guard case .ready = event else { return }
+            self.routeDisplay(event)
+        }
+    }
+
+    /// Terminal events end the turn on screen: they stop the typing
+    /// indicator and paint the answer. While a thought is open that decision
+    /// isn't the sink's to make — the submit that owns the run releases them
+    /// once the reveal floor has passed and the user has stopped extending
+    /// their question. Non-terminal events (tool pills, status) still apply
+    /// live; they never reveal the answer.
+    @MainActor
+    private func routeDisplay(_ event: AgentDisplayEvent) {
+        guard thought.isOpen, event.endsTheTurn else {
+            applyDisplay(event)
+            return
+        }
+        parkedDisplay.append(event)
+    }
+
+    /// Replay everything parked during the run, in arrival order, so the held
+    /// reveal lands in exactly the state the live path would have produced.
+    @MainActor
+    func flushParkedDisplay() {
+        let events = parkedDisplay
+        parkedDisplay = []
+        for event in events { applyDisplay(event) }
+    }
+
+    @MainActor
+    private func applyDisplay(_ event: AgentDisplayEvent) {
+        // An empty transcript means any arriving run event is a stale
+        // echo of a cancelled run — every live run appends its turn at
+        // submit time. `.ready` still passes: it IS the reset state.
+        if self.conversation.isEmpty {
+            guard case .ready = event else { return }
+        }
+        switch event {
+        case .ready:
+            self.inputBarState = .ready
+
+        case .processing:
+            // Don't overwrite a more-specific state already set by a
+            // progress event (e.g. `.executing`) with the coarse
+            // `.processing` — AgentLoop emits `.processing` once at the
+            // top of the run.
+            if case .ready = self.inputBarState {
+                self.inputBarState = .processing
             }
-            switch event {
-            case .ready:
-                self.inputBarState = .ready
 
-            case .processing:
-                // Don't overwrite a more-specific state already set by a
-                // progress event (e.g. `.executing`) with the coarse
-                // `.processing` — AgentLoop emits `.processing` once at the
-                // top of the run.
-                if case .ready = self.inputBarState {
-                    self.inputBarState = .processing
-                }
-
-            case .streaming(let text):
-                if let idx = self.conversation.indices.last {
-                    self.conversation[idx].result = text
-                }
-                self.streamingBuffer = text
-                if case .streaming = self.inputBarState {} else {
-                    self.inputBarState = .streaming(partialText: "")
-                }
-
-            case .executing(let toolName, let step, let total):
-                self.lastExecutingToolName = toolName
-                self.lastExecutingStep = step
-                self.lastExecutingTotal = total
-                self.inputBarState = .executing(
-                    toolName: toolName, step: step, total: total
-                )
-
-            case .result(let text):
-                if let idx = self.conversation.indices.last {
-                    let turnID = self.conversation[idx].id
-                    if self.protectedTerminalTurnIDs.contains(turnID) {
-                        self.inputBarState = .result(message: self.conversation[idx].result)
-                        self.streamingBuffer = ""
-                        return
-                    }
-
-                    self.conversation[idx].result = text
-                    self.conversation[idx].isStreaming = false
-                    self.conversation[idx].isError = false   // defensively clear
-
-                    // T11 — opportunistic rich-content detection. Never overrides
-                    // an existing richContent (e.g. functionGraph pre-seed).
-                    if self.conversation[idx].richContent == nil,
-                       let parsed = RichResultParser.parse(text) {
-                        self.conversation[idx].richContent = parsed.content
-                        self.conversation[idx].result = parsed.displayText
-                        self.protectedTerminalTurnIDs.insert(turnID)
-                    }
-
-                    // Research-mode: a research prompt produces a long-form
-                    // document, so present it as a real Word doc instead of
-                    // cramming the whole thing through the notch. The
-                    // in-notch summary stays, but the user's real reading
-                    // experience happens in Pages/Word.
-                    let turn = self.conversation[idx]
-                    if Self.hasResearchPrefix(turn.prompt),
-                       self.lastAutoExportedTurnID != turn.id,
-                       !text.isEmpty {
-                        self.lastAutoExportedTurnID = turn.id
-                        self.openLastResultAsDocument(turnID: turn.id)
-                    }
-                }
-                self.inputBarState = .result(message: text)
-                self.streamingBuffer = ""
-
-            case .error(let msg):
-                self.errorMessage = msg
-                if let idx = self.conversation.indices.last {
-                    self.conversation[idx].isError = true
-                    self.conversation[idx].isStreaming = false
-                    if self.conversation[idx].result.isEmpty {
-                        self.conversation[idx].result = msg
-                    }
-                }
-                self.inputBarState = .error(message: msg)
-                self.streamingBuffer = ""
-
-            case .cancelled:
-                if let idx = self.conversation.indices.last {
-                    self.conversation[idx].isStreaming = false
-                }
-                self.inputBarState = .ready
-                self.streamingBuffer = ""
+        case .streaming(let text):
+            if let idx = self.conversation.indices.last {
+                self.conversation[idx].result = text
             }
+            self.streamingBuffer = text
+            if case .streaming = self.inputBarState {} else {
+                self.inputBarState = .streaming(partialText: "")
+            }
+
+        case .executing(let toolName, let step, let total):
+            self.lastExecutingToolName = toolName
+            self.lastExecutingStep = step
+            self.lastExecutingTotal = total
+            self.inputBarState = .executing(
+                toolName: toolName, step: step, total: total
+            )
+
+        case .result(let text):
+            if let idx = self.conversation.indices.last {
+                let turnID = self.conversation[idx].id
+                if self.protectedTerminalTurnIDs.contains(turnID) {
+                    self.inputBarState = .result(message: self.conversation[idx].result)
+                    self.streamingBuffer = ""
+                    return
+                }
+
+                self.conversation[idx].result = text
+                self.conversation[idx].isStreaming = false
+                self.conversation[idx].isError = false   // defensively clear
+
+                // T11 — opportunistic rich-content detection. Never overrides
+                // an existing richContent (e.g. functionGraph pre-seed).
+                if self.conversation[idx].richContent == nil,
+                   let parsed = RichResultParser.parse(text) {
+                    self.conversation[idx].richContent = parsed.content
+                    self.conversation[idx].result = parsed.displayText
+                    self.protectedTerminalTurnIDs.insert(turnID)
+                }
+
+                // Research-mode: a research prompt produces a long-form
+                // document, so present it as a real Word doc instead of
+                // cramming the whole thing through the notch. The
+                // in-notch summary stays, but the user's real reading
+                // experience happens in Pages/Word.
+                let turn = self.conversation[idx]
+                if Self.hasResearchPrefix(turn.prompt),
+                   self.lastAutoExportedTurnID != turn.id,
+                   !text.isEmpty {
+                    self.lastAutoExportedTurnID = turn.id
+                    self.openLastResultAsDocument(turnID: turn.id)
+                }
+            }
+            self.inputBarState = .result(message: text)
+            self.streamingBuffer = ""
+
+        case .error(let msg):
+            self.errorMessage = msg
+            if let idx = self.conversation.indices.last {
+                self.conversation[idx].isError = true
+                self.conversation[idx].isStreaming = false
+                if self.conversation[idx].result.isEmpty {
+                    self.conversation[idx].result = msg
+                }
+            }
+            self.inputBarState = .error(message: msg)
+            self.streamingBuffer = ""
+
+        case .cancelled:
+            if let idx = self.conversation.indices.last {
+                self.conversation[idx].isStreaming = false
+            }
+            self.inputBarState = .ready
+            self.streamingBuffer = ""
         }
     }
 }
