@@ -51,6 +51,8 @@ public final class CalendarLens: ObservableObject {
     /// Handle for the auto-clear task so dismiss() can cancel it explicitly.
     private var autoClearTask: Task<Void, Never>?
 
+    private var storeChangeObserver: NSObjectProtocol?
+
     private static let pollInterval: TimeInterval    = 5 * 60    // 5 min
     private static let identifyWindowLow: TimeInterval = 10 * 60  // 10 min
     private static let identifyWindowHigh: TimeInterval = 15 * 60 // 15 min
@@ -76,7 +78,30 @@ public final class CalendarLens: ObservableObject {
         self.stories = stories
         self.aliasStore = aliasStore
         self.memory = memory
+        refreshPermissionFromSystem()
+        if storeChangeObserver == nil {
+            storeChangeObserver = NotificationCenter.default.addObserver(
+                forName: .EKEventStoreChanged,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.refreshPermissionFromSystem() }
+            }
+        }
         schedulePollTimer()
+    }
+
+    /// Derive permission from the system's authorization state. Without this,
+    /// `permissionGranted` starts false on every launch and only the Settings
+    /// "Allow" button could set it — silently killing meeting pre-briefs until
+    /// the user happened to revisit Settings.
+    private func refreshPermissionFromSystem() {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        let granted = status == .fullAccess || status == .authorized
+        if granted != permissionGranted {
+            permissionGranted = granted
+            if granted { Task { await self.poll() } }
+        }
     }
 
     // MARK: - Permission

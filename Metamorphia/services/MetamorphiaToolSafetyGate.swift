@@ -78,6 +78,10 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
         "direct_edit",
         "review_document",
         "edit_word_comments",
+        // Sends immediately to another human — always confirm.
+        "send_mail",
+        // Destroys data; with span "future_events" it can wipe a whole series.
+        "delete_calendar_event",
     ]
 
     /// Autonomous input tools that synthesize real HID events (mouse/keyboard)
@@ -116,11 +120,15 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
         "enable_browser_control",
         // Apple-native writes: visible but reversible (a draft, a note, a
         // reminder, a route). Reads — maps_search, contacts_search,
-        // list_reminders, spotlight_search — stay `.safe`.
+        // list_reminders, spotlight_search, list_mail_inbox, search_mail,
+        // read_mail_message — stay `.safe`.
         "maps_directions",
         "create_reminder",
         "create_apple_note",
         "compose_mail",
+        "reply_to_mail",
+        "create_calendar_event",
+        "update_calendar_event",
         "run_apple_shortcut",
         // Writes files out of the library / drives the Photos UI. Reads
         // (photos_search, photos_find_text) stay `.safe`.
@@ -147,6 +155,8 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
         "direct_edit": "Apply a formatting change to the PowerPoint slide",
         "review_document": "Review the document and add comments",
         "edit_word_comments": "Apply tracked comments in Word",
+        "send_mail": "Send an email",
+        "delete_calendar_event": "Delete a calendar event",
     ]
 
     private init() {}
@@ -169,10 +179,42 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
     }
 
     func checkPermission(toolName: String, arguments: String) async -> ToolPermissionDecision {
-        // Phase 3c: consult registered inspectors first. Any non-nil override
-        // wins against the static tier table — this is how a click on a
-        // destructive element gets auto-escalated even if `click_at`'s baseline
-        // tier is `.elevated` or lower.
+        switch await decideWithoutPrompting(toolName: toolName, arguments: arguments) {
+        case .decided(let decision):
+            return decision
+        case .needsPrompt:
+            return await promptUser(toolName: toolName, arguments: arguments)
+        }
+    }
+
+    /// The same policy as `checkPermission`, for runs with nobody at the
+    /// machine (AgentScheduler). Identical tier resolution — including the
+    /// inspector overrides and the standing `sessionAllowed` / "Always Allow"
+    /// short-circuits, which are exactly the whitelist an unattended run may
+    /// use — but where `checkPermission` would block on an `NSAlert`, this
+    /// denies with a reason the LLM can re-plan around. A 3 am run must never
+    /// hang on a modal nobody can see, or steal focus to show one.
+    func checkPermissionUnattended(toolName: String, arguments: String) async -> ToolPermissionDecision {
+        switch await decideWithoutPrompting(toolName: toolName, arguments: arguments) {
+        case .decided(let decision):
+            return decision
+        case .needsPrompt:
+            return .deny(reason: "This tool needs the user's approval and nobody is at the machine (unattended scheduled run). Do what you can without it and report what was skipped.")
+        }
+    }
+
+    private enum PreflightOutcome {
+        case decided(ToolPermissionDecision)
+        case needsPrompt
+    }
+
+    /// Everything `checkPermission` does short of showing UI.
+    ///
+    /// Phase 3c: consult registered inspectors first. Any non-nil override
+    /// wins against the static tier table — this is how a click on a
+    /// destructive element gets auto-escalated even if `click_at`'s baseline
+    /// tier is `.elevated` or lower.
+    private func decideWithoutPrompting(toolName: String, arguments: String) async -> PreflightOutcome {
         let snapshot: [any ToolArgumentSafetyInspector]
         lock.lock()
         snapshot = inspectors
@@ -190,7 +232,7 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
 
         switch tier {
         case .safe, .elevated:
-            return .allow
+            return .decided(.allow)
         case .critical:
             break
         }
@@ -199,10 +241,10 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
         let sessionOK = sessionAllowed.contains(toolName)
         lock.unlock()
 
-        if sessionOK { return .allow }
-        if defaults.bool(forKey: Self.alwaysAllowKeyPrefix + toolName) { return .allow }
+        if sessionOK { return .decided(.allow) }
+        if defaults.bool(forKey: Self.alwaysAllowKeyPrefix + toolName) { return .decided(.allow) }
 
-        return await promptUser(toolName: toolName, arguments: arguments)
+        return .needsPrompt
     }
 
     // MARK: - Session Control
@@ -379,6 +421,18 @@ final class MetamorphiaToolSafetyGate: ToolSafetyGate, @unchecked Sendable {
                     ?? arguments
             case "edit_word_comments":
                 preview = "Apply Metamorphia audit comments to the frontmost Word document"
+            case "send_mail":
+                let target = (args["to"] as? String)
+                    ?? (args["reply_to_id"].map { "reply to message \($0)" })
+                    ?? "?"
+                let subject = (args["subject"] as? String).map { " — \($0)" } ?? ""
+                let body = (args["body"] as? String).map { "\n\n\($0)" } ?? ""
+                preview = "To: \(target)\(subject)\(body)"
+            case "delete_calendar_event":
+                let id = (args["event_id"] as? String) ?? "?"
+                let span = (args["span"] as? String) == "future_events"
+                    ? " and ALL future occurrences" : ""
+                preview = "Delete event id \(id)\(span)"
             default:
                 preview = arguments
             }

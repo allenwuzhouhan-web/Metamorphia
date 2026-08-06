@@ -262,15 +262,7 @@ public struct CreateReminderTool: ToolDefinition {
     }
 
     static func parseDate(_ string: String) -> Date? {
-        let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd"]
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        for format in formats {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: string) { return date }
-        }
-        return nil
+        AgentDateParsing.parse(string)
     }
 }
 

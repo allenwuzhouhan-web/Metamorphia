@@ -455,6 +455,52 @@ class CalendarManager: ObservableObject {
         await calendarService.setReminderCompleted(reminderID: reminderID, completed: completed)
         await updateEvents(force: true)
     }
+
+    // MARK: - Agent event writes
+
+    func createEvent(_ spec: EventWriteSpec) async -> Result<CreatedEvent, Error> {
+        await performEventWrite { service in try await service.createEvent(spec) }
+    }
+
+    func updateEvent(
+        id: String, occurrenceDate: Date?, span: EKSpan, changes: EventChanges
+    ) async -> Result<String, Error> {
+        await performEventWrite { service in
+            try await service.updateEvent(id: id, occurrenceDate: occurrenceDate, span: span, changes: changes)
+        }
+    }
+
+    func deleteEvent(id: String, occurrenceDate: Date?, span: EKSpan) async -> Result<String, Error> {
+        await performEventWrite { service in
+            try await service.deleteEvent(id: id, occurrenceDate: occurrenceDate, span: span)
+        }
+    }
+
+    /// Shared shell for the agent's write tools: same auth path as
+    /// `queryEvents`, serialized through the fetch limiter so writes never
+    /// interleave with reads, and a forced UI refresh after success so the
+    /// notch shows the change immediately.
+    private func performEventWrite<T>(
+        _ operation: @escaping @Sendable (CalendarService) async throws -> T
+    ) async -> Result<T, Error> {
+        if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+            await checkCalendarAuthorization()
+        } else {
+            calendarAuthorizationStatus = EKEventStore.authorizationStatus(for: .event)
+        }
+        guard hasCalendarAccess else { return .failure(CalendarWriteError.accessDenied) }
+
+        let service = calendarService
+        let result: Result<T, Error> = await eventFetchLimiter.run {
+            do { return .success(try await operation(service)) }
+            catch { return .failure(error) }
+        }
+        if case .success = result {
+            await updateEvents(force: true)
+            await updateLockScreenEvents(force: true)
+        }
+        return result
+    }
 }
 
 // MARK: - Event Fetch Limiter

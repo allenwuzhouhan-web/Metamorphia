@@ -496,9 +496,9 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_MetalCaptureEnabled = YES;
-				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Metamorphia uses AppleScripts to control Spotify, Apple Music, Microsoft PowerPoint, and to read the page structure of browsers such as Safari, Chrome, and Arc for the AI Command Bar.";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Metamorphia uses AppleScripts to control Spotify, Apple Music, Microsoft PowerPoint, Apple Mail (reading and replying to email you ask about), Apple Calendar, and to read the page structure of browsers such as Safari, Chrome, and Arc for the AI Command Bar.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Metamorphia needs Bluetooth access to detect when audio devices connect and display their battery status in the HUD.";
-				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Show calender events inside the notch";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Show your calendar events in the notch, and create, move, or delete events when you ask the assistant to.";
 				INFOPLIST_KEY_NSCalendarsUsageDescription = "Need for Calendar Mode";
 				INFOPLIST_KEY_NSCameraUsageDescription = "We need your camera for Mirror mode";
 				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "Metamorphia needs access to save screenshots to your desktop.";
@@ -571,9 +571,9 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_MetalCaptureEnabled = YES;
-				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Metamorphia uses AppleScripts to control Spotify, Apple Music, Microsoft PowerPoint, and to read the page structure of browsers such as Safari, Chrome, and Arc for the AI Command Bar.";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Metamorphia uses AppleScripts to control Spotify, Apple Music, Microsoft PowerPoint, Apple Mail (reading and replying to email you ask about), Apple Calendar, and to read the page structure of browsers such as Safari, Chrome, and Arc for the AI Command Bar.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Metamorphia needs Bluetooth access to detect when audio devices connect and display their battery status in the HUD.";
-				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Show calender events inside the notch";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Show your calendar events in the notch, and create, move, or delete events when you ask the assistant to.";
 				INFOPLIST_KEY_NSCalendarsUsageDescription = "Need for Calendar Mode";
 				INFOPLIST_KEY_NSCameraUsageDescription = "We need your camera for Mirror mode";
 				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "Metamorphia needs access to save screenshots to your desktop.";

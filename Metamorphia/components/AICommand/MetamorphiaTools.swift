@@ -268,7 +268,9 @@ public struct ReadMetamorphiaCalendarTool: ToolDefinition {
     about a month, a quarter, or "the rest of the year", you must say so in the \
     arguments or the answer will be wrong. The result opens with a SCOPE line \
     stating exactly which dates were examined; never describe the events as \
-    covering more than that. Requests calendar permission on first use.
+    covering more than that. Requests calendar permission on first use. Each \
+    event line ends with its id — pass that id to update_calendar_event or \
+    delete_calendar_event to change or remove the event.
     """
     public var parameters: [String: Any] {
         JSONSchema.object(properties: [
@@ -343,6 +345,9 @@ public struct ReadMetamorphiaCalendarTool: ToolDefinition {
             var line = "• \(day) · \(time) · \(event.title) [\(event.calendar.title)]"
             if let location = event.location, !location.isEmpty {
                 line += " @ \(location)"
+            }
+            if case .event = event.type {
+                line += " (id: \(event.id))"
             }
             return line
         }

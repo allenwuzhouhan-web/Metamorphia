@@ -86,6 +86,14 @@ public enum MetamorphiaBootstrap {
     /// first browser task.
     static var browserUseProvisioner: BrowserUseServerProvisioner?
 
+    /// Self-orchestration: the agent's scheduled-task queue and its runner,
+    /// plus the dedicated loop unattended runs execute on. Held so the 60 s
+    /// tick + wake observers survive for the lifetime of the process, and so
+    /// a future Settings pane can render the task list.
+    public static private(set) var scheduledTaskStore: ScheduledTaskStore?
+    static private(set) var agentScheduler: AgentScheduler?
+    static private(set) var schedulerLoop: AgentLoop?
+
     /// M4: bridges RetraceRecallMiddleware's pre-fetch to RetraceSurface/QueryRank.
     /// Returns a <80-token formatted recall block for `query`, or nil.
     static var retraceRecallFetch: (@Sendable (String) async -> String?)?
@@ -239,6 +247,21 @@ public enum MetamorphiaBootstrap {
         //      Mail, Messages, Shortcuts, Spotlight. These reach the real
         //      macOS apps/frameworks instead of routing through a browser.
         AppleNativeTools.register(into: registry)
+
+        // 4a3b. Mail read/reply — the inbox side of the secretary. List,
+        //       search, read, draft-reply (elevated), send (critical). All via
+        //       out-of-process Mail.app scripting; message bodies come back
+        //       framed as untrusted external content.
+        MailTools.register(into: registry)
+
+        // 4a3c. Calendar writes — create/update/delete events through
+        //       CalendarManager's EventKit store. Ids chain from
+        //       read_metamorphia_calendar; deletes are gated critical.
+        CalendarWriteTools.register(into: registry)
+
+        // 4a3d. Self-scheduling — schedule/list/cancel_scheduled_task, backed
+        //       by ScheduledTaskStore and fired by AgentScheduler (step 10b).
+        SchedulerTools.register(into: registry)
 
         // 4a4. Photo library — structured PhotoKit search, OCR text-in-image
         //      search, export, and a hand-off to the Photos app's own
@@ -728,6 +751,48 @@ public enum MetamorphiaBootstrap {
                 viewModel?.isProcessing ?? false
             }
         )
+
+        // 10b. Self-orchestration: a THIRD AgentLoop for scheduled/unattended
+        //      runs, behind a scoped registry whose gate can never show a
+        //      modal (a 3 am run must not hang on an NSAlert or steal focus —
+        //      critical-tier tools are denied with a reason instead). The
+        //      scope shares the base registry's tools BY REFERENCE, so MCP
+        //      tools registered after bootstrap stay visible to scheduled runs.
+        let unattendedRegistry = ToolRegistry(
+            sharing: registry,
+            safetyGate: UnattendedSafetyGate(base: safetyGate)
+        )
+        let schedulerChain = AgentLoop.makeDefaultMiddlewareChain(
+            progressSink: NullProgressSink(),
+            memoryStore: memory,
+            systemContext: islandContext,
+            clipboard: NullClipboardProvider(),
+            session: NullSessionProvider(),
+            toolCatalog: ToolRegistryCatalogAdapter(registry: unattendedRegistry),
+            adaptiveResponseStorageURL: metamorphiaSupport.appendingPathComponent("response_engagement.json"),
+            interestGraph: sharedInterestGraph
+        )
+        let schedulerLoop = AgentLoop(
+            service: LLMServiceManager.shared.currentService,
+            registry: unattendedRegistry,
+            middlewareChain: schedulerChain,
+            displayStateSink: nil,
+            progressSink: nil,
+            treeSink: nil,
+            costTracker: tracker,
+            conversationStore: FileConversationStore()
+        )
+        Self.schedulerLoop = schedulerLoop
+
+        // Delivery must be configured before the first tick so a due task
+        // found at launch lands somewhere.
+        BackgroundResultQueue.shared.configure(viewModel: viewModel)
+
+        let taskStore = ScheduledTaskStore.shared
+        Self.scheduledTaskStore = taskStore
+        MorningTriageRoutine.install(store: taskStore, scheduler: AgentScheduler.shared)
+        AgentScheduler.shared.start(store: taskStore, loop: schedulerLoop, costTracker: tracker)
+        Self.agentScheduler = AgentScheduler.shared
 
         // 7. Hand the view model to the coordinator so the Command Bar can find it.
         CommandBarCoordinator.shared.viewModel = viewModel

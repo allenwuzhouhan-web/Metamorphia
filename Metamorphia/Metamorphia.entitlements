@@ -37,6 +37,8 @@
 		<string>com.spotify.client</string>
 		<string>com.apple.Music</string>
 		<string>com.apple.systemevents</string>
+		<string>com.apple.mail</string>
+		<string>com.apple.iCal</string>
 	</array>
 	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
 	<array>

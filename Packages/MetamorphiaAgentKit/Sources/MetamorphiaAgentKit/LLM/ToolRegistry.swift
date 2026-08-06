@@ -45,7 +45,20 @@ public final class ToolRegistry: @unchecked Sendable {
 
     public let safetyGate: ToolSafetyGate?
 
+    /// When set, this instance is a POLICY SCOPE over `base`: every tool,
+    /// schema, and category read delegates to `base` — live, not a snapshot,
+    /// so tools registered later (e.g. MCP servers) stay visible — and only
+    /// `safetyGate` differs. Used by unattended runs (AgentScheduler), whose
+    /// gate must never show a modal.
+    private let base: ToolRegistry?
+
     public init(safetyGate: ToolSafetyGate? = nil) {
+        self.safetyGate = safetyGate
+        self.base = nil
+    }
+
+    public init(sharing base: ToolRegistry, safetyGate: ToolSafetyGate?) {
+        self.base = base.base ?? base // never chain scopes
         self.safetyGate = safetyGate
     }
 
@@ -54,6 +67,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// Register a single tool with its category. Idempotent — re-registering a
     /// tool with the same name overwrites the previous definition.
     public func register(_ tool: ToolDefinition, category: ToolCategory) {
+        if let base { return base.register(tool, category: category) }
         lock.lock(); defer { lock.unlock() }
         tools[tool.name] = tool
         toolCategories[tool.name] = category
@@ -63,6 +77,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// Bulk-register tools. More efficient than calling `register(_:category:)`
     /// in a loop because caches are rebuilt once at the end.
     public func register(_ items: [(tool: ToolDefinition, category: ToolCategory)]) {
+        if let base { return base.register(items) }
         lock.lock(); defer { lock.unlock() }
         for item in items {
             tools[item.tool.name] = item.tool
@@ -75,6 +90,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// itself. Useful when the app's category map is richer than the per-registration
     /// category (e.g., the same tool belongs to multiple logical categories).
     public func setCategory(_ category: ToolCategory, forTool toolName: String) {
+        if let base { return base.setCategory(category, forTool: toolName) }
         lock.lock(); defer { lock.unlock() }
         toolCategories[toolName] = category
         rebuildCachesUnlocked()
@@ -84,12 +100,14 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// All tool schemas in OpenAI function-calling format.
     public func toolDefinitions() -> [[String: AnyCodable]] {
+        if let base { return base.toolDefinitions() }
         lock.lock(); defer { lock.unlock() }
         return cachedSchemas
     }
 
     /// Tool schemas filtered by explicit allowlist. Used for per-agent tool scoping.
     public func filteredToolDefinitions(allowlist: Set<String>) -> [[String: AnyCodable]] {
+        if let base { return base.filteredToolDefinitions(allowlist: allowlist) }
         lock.lock()
         let toolsCopy = tools
         lock.unlock()
@@ -103,6 +121,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Tool schemas filtered by category set.
     public func filteredToolDefinitions(categories: Set<ToolCategory>) -> [[String: AnyCodable]] {
+        if let base { return base.filteredToolDefinitions(categories: categories) }
         lock.lock()
         let byCatCopy = schemasByCategory
         lock.unlock()
@@ -124,6 +143,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// Tool schemas relevant to a query — uses keyword intent classification.
     /// Falls back to a narrow utility set if the classifier returned too few tools.
     public func filteredToolDefinitions(for query: String) -> [[String: AnyCodable]] {
+        if let base { return base.filteredToolDefinitions(for: query) }
         let categories = classifyQueryIntent(query)
         guard !categories.isEmpty else {
             print("[ToolRegistry] Direct-answer query; no tools exposed")
@@ -157,6 +177,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Schemas filtered by both agent allowlist (if any) AND query intent.
     public func filteredToolDefinitions(for query: String, agent: AgentProfile) -> [[String: AnyCodable]] {
+        if let base { return base.filteredToolDefinitions(for: query, agent: agent) }
         let categories = classifyQueryIntent(query)
         guard !categories.isEmpty else {
             print("[ToolRegistry] Agent '\(agent.id)' direct-answer query; no tools exposed")
@@ -223,7 +244,7 @@ public final class ToolRegistry: @unchecked Sendable {
         (["shortcut", "shortcuts", "my automation", "run my"], [.automation]),
         (["photo", "photos", "picture", "pictures", "image of", "screenshot of",
           "album", "camera roll", "selfie", "photo library"], [.media, .screenshot]),
-        (["mail", "email", "inbox", "mailbox", "unread", "sent me", "from lisa", "from ", "that email"], [.productivity]),
+        (["mail", "email", "inbox", "mailbox", "unread", "sent me", "from lisa", "from ", "that email"], [.messaging, .productivity]),
         (["terminal", "shell", "command", "run", "brew", "npm", "pip"], [.terminal, .systemBash]),
         (["git", "commit", "branch", "repo", "push", "pull", "merge", "stash"], [.systemBash, .terminal]),
         (["network", "ip", "ip address", "wifi", "ping", "dns", "speed test", "internet", "connectivity", "latency"], [.systemBash]),
@@ -426,6 +447,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Look up the category for a tool name. Used by `IntentScorer` for historical learning.
     public func categoryForTool(_ toolName: String) -> ToolCategory? {
+        if let base { return base.categoryForTool(toolName) }
         lock.lock(); defer { lock.unlock() }
         return toolCategories[toolName]
     }
@@ -436,6 +458,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// the LLM until promoted via `search_tools`. Each tool is classified by risk
     /// tier via the injected ``ToolSafetyGate``.
     public func registerMCPTools(_ mcpTools: [any ToolDefinition]) {
+        if let base { return base.registerMCPTools(mcpTools) }
         lock.lock()
         for tool in mcpTools {
             deferredTools[tool.name] = tool
@@ -468,6 +491,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Remove all MCP tools for a given server (active + deferred).
     public func unregisterMCPTools(forServer serverName: String) {
+        if let base { return base.unregisterMCPTools(forServer: serverName) }
         let prefix = "mcp__\(serverName)__"
         lock.lock()
         let activeRemoved = tools.keys.filter { $0.hasPrefix(prefix) }
@@ -494,6 +518,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// Summaries of all deferred tools — used by `DeferredToolMiddleware` to inject
     /// the manifest into the system prompt.
     public func deferredToolSummaries() -> [(name: String, description: String)] {
+        if let base { return base.deferredToolSummaries() }
         lock.lock()
         let snapshot = deferredTools
         lock.unlock()
@@ -503,6 +528,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Promote deferred tools to active. Rebuilds schema caches once at the end.
     public func promoteDeferred(names: Set<String>) {
+        if let base { return base.promoteDeferred(names: names) }
         lock.lock()
         var promoted = 0
         for name in names {
@@ -518,6 +544,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Fuzzy-rank deferred tools against a query.
     public func searchDeferredTools(query: String) -> [(name: String, description: String)] {
+        if let base { return base.searchDeferredTools(query: query) }
         lock.lock()
         let snapshot = deferredTools
         lock.unlock()
@@ -526,6 +553,7 @@ public final class ToolRegistry: @unchecked Sendable {
 
     /// Fuzzy-rank active tools against a query.
     public func searchActiveTools(query: String) -> [(name: String, description: String)] {
+        if let base { return base.searchActiveTools(query: query) }
         lock.lock()
         let snapshot = tools
         lock.unlock()
@@ -688,6 +716,7 @@ public final class ToolRegistry: @unchecked Sendable {
     /// Synchronous lock-protected lookup. If the tool is deferred, it's promoted
     /// to active and caches are rebuilt before returning.
     private func lookupOrPromote(toolName: String) -> ToolDefinition? {
+        if let base { return base.lookupOrPromote(toolName: toolName) }
         lock.lock()
         defer { lock.unlock() }
 
@@ -705,6 +734,7 @@ public final class ToolRegistry: @unchecked Sendable {
     }
 
     public func tool(named name: String) -> ToolDefinition? {
+        if let base { return base.tool(named: name) }
         lock.lock(); defer { lock.unlock() }
         return tools[name]
     }
@@ -714,6 +744,7 @@ public final class ToolRegistry: @unchecked Sendable {
     }
 
     public func singleToolSchema(_ name: String) -> [[String: AnyCodable]]? {
+        if let base { return base.singleToolSchema(name) }
         lock.lock()
         let tool = tools[name]
         lock.unlock()
@@ -722,11 +753,13 @@ public final class ToolRegistry: @unchecked Sendable {
     }
 
     public func allToolNames() -> [String] {
+        if let base { return base.allToolNames() }
         lock.lock(); defer { lock.unlock() }
         return Array(tools.keys).sorted()
     }
 
     public var count: Int {
+        if let base { return base.count }
         lock.lock(); defer { lock.unlock() }
         return tools.count
     }

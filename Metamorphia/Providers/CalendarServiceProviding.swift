@@ -29,6 +29,60 @@ protocol CalendarServiceProviding {
     func calendars() async -> [CalendarModel]
     func events(from start: Date, to end: Date, calendars: [String]) async -> [EventModel]
     func setReminderCompleted(reminderID: String, completed: Bool) async
+    func createEvent(_ spec: EventWriteSpec) async throws -> CreatedEvent
+    func updateEvent(id: String, occurrenceDate: Date?, span: EKSpan, changes: EventChanges) async throws -> String
+    func deleteEvent(id: String, occurrenceDate: Date?, span: EKSpan) async throws -> String
+}
+
+/// Everything needed to create one event. Attendees are deliberately absent —
+/// EventKit cannot attach them (no public EKAttendee initializer); the tool
+/// layer handles invitees separately via Calendar.app.
+struct EventWriteSpec {
+    var title: String
+    var start: Date
+    var end: Date
+    var calendarName: String?
+    var location: String?
+    var notes: String?
+    var isAllDay: Bool
+}
+
+/// Fields `update_calendar_event` may change. `nil` = leave untouched.
+struct EventChanges {
+    var title: String? = nil
+    var start: Date? = nil
+    var end: Date? = nil
+    var location: String? = nil
+    var notes: String? = nil
+    var calendarName: String? = nil
+}
+
+/// What `createEvent` hands back: the id the read tool prints (so the model
+/// can chain into update/delete) and the iCal UID Calendar.app scripts key on.
+struct CreatedEvent {
+    let id: String
+    let externalId: String?
+    let calendarTitle: String
+}
+
+enum CalendarWriteError: LocalizedError {
+    case accessDenied
+    case eventNotFound(String)
+    case calendarNotFound(String)
+    case calendarReadOnly(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .accessDenied:
+            return "Calendar access is not granted. Ask the user to allow it in System Settings → Privacy & Security → Calendars (or via Metamorphia Settings → Calendar), then try again."
+        case .eventNotFound(let id):
+            return "no event with id \(id) — run read_metamorphia_calendar for the relevant dates to get current ids"
+        case .calendarNotFound(let name):
+            return "no calendar named “\(name)” — omit `calendar` to use the default"
+        case .calendarReadOnly(let name):
+            return "the calendar “\(name)” does not allow changes"
+        }
+    }
 }
 
 class CalendarService: CalendarServiceProviding {
@@ -138,6 +192,96 @@ class CalendarService: CalendarServiceProviding {
         } catch {
             print("Failed to update reminder completion: \(error)")
         }
+    }
+
+    // MARK: - Writes
+
+    @MainActor
+    func createEvent(_ spec: EventWriteSpec) async throws -> CreatedEvent {
+        let calendar: EKCalendar
+        if let name = spec.calendarName, !name.isEmpty {
+            calendar = try writableCalendar(named: name)
+        } else if let fallback = store.defaultCalendarForNewEvents {
+            calendar = fallback
+        } else {
+            throw CalendarWriteError.calendarNotFound("default")
+        }
+
+        let event = EKEvent(eventStore: store)
+        event.calendar = calendar
+        event.title = spec.title
+        event.startDate = spec.start
+        event.endDate = spec.end
+        event.isAllDay = spec.isAllDay
+        event.location = spec.location
+        event.notes = spec.notes
+        try store.save(event, span: .thisEvent, commit: true)
+        return CreatedEvent(
+            id: event.calendarItemIdentifier,
+            externalId: event.calendarItemExternalIdentifier,
+            calendarTitle: calendar.title
+        )
+    }
+
+    @MainActor
+    func updateEvent(id: String, occurrenceDate: Date?, span: EKSpan, changes: EventChanges) async throws -> String {
+        let event = try resolveEvent(id: id, occurrenceDate: occurrenceDate)
+        if let title = changes.title { event.title = title }
+        if let start = changes.start {
+            // Preserve duration when only the start moves.
+            let duration = event.endDate.timeIntervalSince(event.startDate)
+            event.startDate = start
+            event.endDate = changes.end ?? start.addingTimeInterval(duration)
+        }
+        if let end = changes.end { event.endDate = end }
+        if let location = changes.location { event.location = location }
+        if let notes = changes.notes { event.notes = notes }
+        if let name = changes.calendarName, !name.isEmpty {
+            event.calendar = try writableCalendar(named: name)
+        }
+        try store.save(event, span: span, commit: true)
+        return event.title ?? "Untitled"
+    }
+
+    @MainActor
+    func deleteEvent(id: String, occurrenceDate: Date?, span: EKSpan) async throws -> String {
+        let event = try resolveEvent(id: id, occurrenceDate: occurrenceDate)
+        let title = event.title ?? "Untitled"
+        try store.remove(event, span: span, commit: true)
+        return title
+    }
+
+    /// Resolve the id printed by the read tool (`calendarItemIdentifier`) to a
+    /// live EKEvent. For recurring events `calendarItem(withIdentifier:)`
+    /// returns *an* occurrence; when `occurrenceDate` is given, pin the exact
+    /// instance from that day so span edits anchor where the user pointed.
+    @MainActor
+    private func resolveEvent(id: String, occurrenceDate: Date?) throws -> EKEvent {
+        if let occurrenceDate {
+            let dayStart = Calendar.current.startOfDay(for: occurrenceDate)
+            if let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: dayStart) {
+                let predicate = store.predicateForEvents(withStart: dayStart, end: dayEnd, calendars: nil)
+                if let match = store.events(matching: predicate)
+                    .first(where: { $0.calendarItemIdentifier == id }) {
+                    return match
+                }
+            }
+        }
+        guard let event = store.calendarItem(withIdentifier: id) as? EKEvent else {
+            throw CalendarWriteError.eventNotFound(id)
+        }
+        return event
+    }
+
+    @MainActor
+    private func writableCalendar(named name: String) throws -> EKCalendar {
+        let candidates = store.calendars(for: .event)
+        guard let calendar = candidates.first(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame })
+        else { throw CalendarWriteError.calendarNotFound(name) }
+        guard calendar.allowsContentModifications else {
+            throw CalendarWriteError.calendarReadOnly(name)
+        }
+        return calendar
     }
 }
 

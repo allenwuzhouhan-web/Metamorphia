@@ -146,4 +146,29 @@ final class ToolRegistryRoutingTests: XCTestCase {
         XCTAssertTrue(names.contains("load_skill"))
         XCTAssertFalse(names.contains("search_web"))
     }
+
+    // Mail tools live in .messaging. The keyword table once routed
+    // mail/email/inbox to .productivity only, so plain email queries exposed
+    // no mail tools at all.
+    func testMailQuestionsExposeMessagingTools() {
+        let registry = makeRegistry()
+        registry.register([
+            (
+                StubTool(
+                    name: "list_mail_inbox",
+                    description: "List recent messages in the inbox"
+                ),
+                .messaging
+            ),
+        ])
+
+        for query in [
+            "any unread email in my inbox?",
+            "did lisa send me mail today?",
+            "read that email again",
+        ] {
+            let names = toolNames(registry.filteredToolDefinitions(for: query))
+            XCTAssertTrue(names.contains("list_mail_inbox"), "mail tools missing for: \(query)")
+        }
+    }
 }
