@@ -571,10 +571,27 @@ enum ExcelCopilot {
                 activate
                 try
                     select range "\(result.sourceAddress.replacingOccurrences(of: "\"", with: ""))"
+                    return "ok"
+                on error errMsg
+                    return "failed: " & errMsg
                 end try
             end tell
             """
-            _ = try? await AppleScriptHelper.executeVoid(script)
+            do {
+                let reply = try await AppleScriptHelper.execute(script)?.stringValue ?? ""
+                guard reply == "ok" else {
+                    return DocumentActionOutcome(
+                        success: false,
+                        message: "Couldn't select \(result.sourceAddress) in Excel"
+                            + (reply.isEmpty ? "." : " — \(reply.replacingOccurrences(of: "failed: ", with: ""))")
+                    )
+                }
+            } catch {
+                return DocumentActionOutcome(
+                    success: false,
+                    message: "Couldn't reach Excel to select \(result.sourceAddress): \(error.localizedDescription)"
+                )
+            }
             return DocumentActionOutcome(success: true, message: "Selected \(result.sourceAddress) in \(result.workbookName).")
 
         case .writeAnalysisSheet:

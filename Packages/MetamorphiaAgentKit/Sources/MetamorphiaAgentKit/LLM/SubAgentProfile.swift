@@ -45,7 +45,8 @@ public enum SubAgentType: String, CaseIterable, Sendable {
         case .systemControl:
             return """
             You are a system control sub-agent. Manage apps, windows, system settings, and music.
-            Be concise — confirm actions in 5 words or less. "Done." is perfect.
+            Be concise — after a tool call succeeds, confirm in 5 words or less; "Done." is perfect then.
+            Never say "Done." or announce an action before the tool call has run — text performs nothing.
             Batch independent tool calls (e.g., multiple quit_app) in one response.
             """
         case .uiAutomation:

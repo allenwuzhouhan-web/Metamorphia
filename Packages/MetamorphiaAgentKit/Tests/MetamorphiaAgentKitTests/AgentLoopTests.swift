@@ -348,6 +348,134 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertFalse(AgentLoop.promisesFollowUp(String(repeating: "I'll do it. ", count: 60)))
     }
 
+    func testPromiseDetectorCatchesGerundAnnouncements() {
+        // The exact reply from the bug report: search tool ran, model
+        // announced the open, called nothing, turn ended.
+        XCTAssertTrue(AgentLoop.promisesFollowUp(
+            "Found it.\n\nall_experiments.pdf\n\nOpening it now."
+        ))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("Opening it now."))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("Now opening the file."))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("Drafting the email now."))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("Got it — creating the reminder."))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("Will do."))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("Right away."))
+
+        // Completed work and answers that flirt with the same shapes.
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Opened all_experiments.pdf in Preview."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("The file is open now."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Your playlist is playing now."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Now playing: Bohemian Rhapsody."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Opening hours: 9am–5pm daily."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Interesting — the file is empty."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Nothing matched that search."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Everything is up to date."))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("Done — the file is in your Downloads."))
+    }
+
+    /// Adversarial corpus (2026-08-04): realistic assistant replies, built to
+    /// break naive rules in both directions. Promises evade phrase lists
+    /// ("Queuing it up.", "Allow me to retrieve that for you."); non-promises
+    /// bait the structural rules ("One moment of silence is observed…",
+    /// "Searching your email for 'invoice' turned up nothing.").
+    func testPromiseDetectorAgainstAdversarialCorpus() {
+        let promises = [
+            "Opening it now.", "Pulling up your calendar.",
+            "Searching your Documents folder.",
+            "Opening all_experiments.pdf in Preview now.",
+            "Drafting that email now.", "Creating the reminder.",
+            "Running that search now.", "Adding it to your Reminders.",
+            "Playing your Focus playlist.", "Switching to dark mode.",
+            "Queuing it up.", "I'll open it.", "Will do.",
+            "I'm going to draft that email.",
+            "Sure — I'll move those files into the archive.",
+            "I will check your inbox for anything from Dr. Chen.",
+            "Got it. I'll rename the file and put it on your Desktop.",
+            "Sure thing — let me pull that up.",
+            "On it.", "One sec.", "Right away.", "Give me a moment.",
+            "Coming right up.", "Just a moment while I fetch the details.",
+            "Hang tight.", "One moment please.", "Working on it.",
+            "Let me take a look.",
+            "Found it.\n\nall_experiments.pdf\n\nOpening it now.",
+            "There are three matching notes. The most recent is from Tuesday. Pulling it up now.",
+            "That track is in your Liked Songs. Queuing it now.",
+            "Good question — Calendar is the fastest way to check. Opening Calendar.",
+            "I see it in your Downloads. Moving it to the project folder now.",
+            "正在打开…", "马上为你打开。", "我来搜索一下。", "这就打开。", "稍等。",
+            "好的，正在为你查询波士顿的天气。", "收到，这就去查你的日历。", "马上处理。",
+            "让我看看你的邮件里有没有 Dr. Chen 的回复。",
+            "找到了。\n\nall_experiments.pdf\n\n正在打开。",
+            "Allow me to retrieve that for you.", "Retrieving…",
+            "Let's get that open.", "Gonna check your calendar real quick.",
+            "About to open it.", "Executing the search…",
+            "Now opening the file.", "Next step: opening the PDF.",
+            "I'm on it — searching now.",
+            "Consider it done — opening it as we speak.",
+            "I can't wait to show you this one — pulling it up.",
+        ]
+        for p in promises {
+            XCTAssertTrue(AgentLoop.promisesFollowUp(p), "should detect promise: \(p)")
+        }
+
+        let nonPromises = [
+            "Opened all_experiments.pdf in Preview.",
+            "Done — the file is in your Downloads.",
+            "打开了。", "已为你打开 all_experiments.pdf。",
+            "Moved 12 screenshots into Archive.",
+            "Sent. Dr. Chen should see it within a minute.", "已发送。",
+            "Done.", "All set.",
+            "The draft is sitting in Mail — hit send whenever you're ready.",
+            "同源重组英语是 homologous recombination。",
+            "It's 72°F in Boston.",
+            "Your next meeting is at 3 PM with the design team.",
+            "It's 10 AM.",
+            "Canberra is the capital of Australia, not Sydney.",
+            "Which of the three PDFs do you want?",
+            "Do you want it in Preview or Acrobat?",
+            "要打开哪一个？Downloads 里有两个同名文件。",
+            "I found four notes mentioning 'budget'. Which one should I open?",
+            "Let me know if you want the full text.",
+            "Happy to open it if you tell me which one.",
+            "Say the word and I'll pull up the rest of the thread.",
+            "如果需要的话我可以帮你打开。",
+            "I can't open that — the file no longer exists.",
+            "I couldn't find any file named all_experiments.pdf.",
+            "That PDF is password-protected, so I can't read it.",
+            "打不开，这个文件已经被删除了。",
+            "The file is open now.", "Your playlist is playing now.",
+            "It's done now.", "Both displays are on Night Shift now.",
+            "文件现在已经打开了。",
+            "Interesting — the file is empty.", "Nothing matched that search.",
+            "Everything is up to date.",
+            "Opening hours are 9 to 5 on weekdays.",
+            "Searching your email for 'invoice' turned up nothing.",
+            "Checking email too often is the biggest focus killer, according to that article.",
+            "Pulling all-nighters won't help — the paper recommends spaced repetition instead.",
+            "Will Smith starred in that one, not Denzel Washington.",
+            "One moment of silence is observed before the ceremony starts.",
+            "Reading between the lines, the sender wants a deadline extension.",
+            "The roast needs 25 minutes at 220°C. Start it uncovered — I'll note that convection ovens run hot, so drop to 200°C if yours is fan-assisted — then rest it for five minutes before carving.",
+            "Opened Safari. Let me know if you want a specific page.",
+            "Here's Dr. Chen's reply, verbatim: \"Thanks for the draft. I'll review the methods section tonight and I'm going to send comments before Friday. Give me a moment on the figures — I'm checking the stats with Priya first. One more thing: searching PubMed for the 2024 replication turned up two extra citations you should add, so I'll paste those in my next message.\" That's the entire email — nothing was cut.",
+            "任务完成，截图已经放在桌面上了。",
+        ]
+        for n in nonPromises {
+            XCTAssertFalse(AgentLoop.promisesFollowUp(n), "should NOT flag: \(n)")
+        }
+    }
+
+    func testPromiseDetectorHandlesChineseAnnouncements() {
+        XCTAssertTrue(AgentLoop.promisesFollowUp("正在打开。"))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("马上为你打开。"))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("稍等。"))
+        XCTAssertTrue(AgentLoop.promisesFollowUp("这就打开文件。"))
+
+        // Answers and completions in Chinese must not trigger.
+        XCTAssertFalse(AgentLoop.promisesFollowUp("同源重组英语是 homologous recombination。"))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("打开了。"))
+        XCTAssertFalse(AgentLoop.promisesFollowUp("需要我打开哪一个？"))
+    }
+
     func testAnnouncedWorkContinuesInsteadOfEndingTheTurn() async {
         let registry = ToolRegistry()
         registry.register(EchoTool(name: "web_search", response: "Top story: ..."), category: .web)

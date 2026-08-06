@@ -516,7 +516,12 @@ public actor AgentLoop {
                     content: r.result,
                     tool_call_id: r.toolCallId
                 ))
-                toolsUsed.append(r.toolName)
+                // Only successful calls count as work performed — the outcome's
+                // tool list feeds the "Done · N edits" chip and intent learning,
+                // and a failed edit_file is not an edit.
+                if r.success {
+                    toolsUsed.append(r.toolName)
+                }
             }
             ctx.messages = messages
 
@@ -539,6 +544,15 @@ public actor AgentLoop {
 
         trace?.endTime = Date()
         let cancelled = Task.isCancelled || finalText == "Task cancelled."
+
+        // The iteration budget can drain with every response still a tool
+        // call — the loop then exits with finalText untouched. Without this,
+        // the turn ends in an empty "successful" bubble and any carried
+        // announcement is dropped by the !finalText.isEmpty guard below.
+        if finalText.isEmpty, !cancelled {
+            finalText = "I ran out of steps before I could finish. "
+                + "What completed so far stands — ask again and I'll continue from there."
+        }
 
         // The transcript renders one bubble per turn from `finalText`, so the
         // announcement the model already streamed has to be carried into it —
@@ -786,30 +800,138 @@ public actor AgentLoop {
     """
 
     /// True when a text-only reply merely *announces* work rather than doing or
-    /// answering it — "I'll grab the headlines", "Let me pull that up".
+    /// answering it — "I'll grab the headlines", "Opening it now".
     ///
-    /// Deliberately narrow, because a false positive costs a wasted round trip:
-    ///   - long replies are real answers, however they are phrased;
+    /// Two layers, because promises come in two shapes:
+    ///   1. A forward-looking phrase anywhere in a short reply ("I'll…",
+    ///      "one moment", "马上…").
+    ///   2. A final sentence that leads with a bare gerund ("Found it.
+    ///      Opening it now.") — the announcement almost always closes the
+    ///      reply, whatever came before it.
+    ///
+    /// Still deliberately conservative, because a false positive costs a
+    /// wasted round trip:
     ///   - anything containing a question mark is asking the user something,
     ///     which is a legitimate place for a turn to end;
-    ///   - "let me know" / "I'll need" are offers and requests, not promises.
+    ///   - "let me know" / "I'll need" are offers and requests, not promises;
+    ///   - long replies only count when their *final sentence* announces.
     static func promisesFollowUp(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 400 else { return false }
+        guard !trimmed.isEmpty, trimmed.count <= 1200 else { return false }
 
         let lowered = trimmed.lowercased()
-        if lowered.contains("?") { return false }
+        if lowered.contains("?") || lowered.contains("？") { return false }
 
-        let notPromises = ["let me know", "i'll need", "i would need", "i'd need", "i cannot", "i can't"]
-        if notPromises.contains(where: { lowered.contains($0) }) { return false }
-
-        let promises = [
-            "i'll ", "i will ", "let me ", "i'm going to ", "i am going to ",
-            "give me a moment", "one moment", "hang on", "stand by", "on it",
-            "checking ", "looking up", "looking for", "pulling up", "pulling ",
-            "grabbing ", "fetching ", "searching ", "coming right up",
+        // "can't wait" is enthusiasm, not inability — don't let it veto.
+        let vetoText = lowered.replacingOccurrences(of: "can't wait", with: "")
+        let vetoes = [
+            "let me know", "i'll need", "i would need", "i'd need",
+            "i cannot", "i can't", "couldn't", "unable to", "won't",
+            "if you", "say the word",
+            // Chinese: conditionals and can't-open reports.
+            "如果", "打不开", "无法",
         ]
-        return promises.contains { lowered.contains($0) }
+        if vetoes.contains(where: { vetoText.contains($0) }) { return false }
+
+        let sentences = Self.splitSentences(lowered)
+        guard let last = sentences.last, let first = sentences.first else { return false }
+
+        // Layer 1: forward-looking phrases in the sentences where a promise
+        // lives — the opener ("I'll rename the file. …") or the closer
+        // ("Found it. Let me pull that up."). Mid-text matching is off
+        // because quoted or reported speech ("Dr. Chen wrote: 'I'll review
+        // tonight'") is full of first-person futures that promise nothing.
+        if lowered.count <= 400 {
+            let phrases = [
+                "i'll ", "i will ", "let me ", "i'm going to ", "i am going to ",
+                "i'm about to ", "allow me", "will do", "right away", "gonna ",
+                "a moment", "one moment", "one sec", "give me a sec",
+                "hang on", "hang tight", "stand by", "on it", "coming right up",
+                // Chinese imminence markers — the promise reads the same.
+                "正在", "马上", "稍等", "这就", "我来", "我去", "让我",
+            ]
+            for s in Set([first, last]) where !Self.isStatement(s) {
+                if s.hasPrefix("about to ") { return true }
+                if phrases.contains(where: { s.contains($0) }) { return true }
+            }
+            // "Let's get that open." — but only as the closing beat; a long
+            // answer legitimately opens with "Let's break this down".
+            if last.contains("let's "), !Self.isStatement(last) { return true }
+        }
+
+        // Layer 2: the final sentence leads with a gerund ("Opening it now.",
+        // "Now searching your Documents folder."). Checked regardless of how
+        // much real content preceded it — the action is still undone.
+        return Self.announcesAction(last)
+    }
+
+    /// Sentence splitting for promise detection. Newlines, dashes, and CJK
+    /// punctuation always break; `.` `!` `;` `:` break only before whitespace
+    /// or at the end, so "all_experiments.pdf" and "9:30" survive intact.
+    /// Colons as boundaries split labels from payloads: "Now playing: X" →
+    /// ["now playing", "x"]; "Next step: opening the PDF" → ["next step",
+    /// "opening the pdf"].
+    private static func splitSentences(_ text: String) -> [String] {
+        let hardBreaks: Set<Character> = ["\n", "。", "！", "；", "：", "…", "—", "–"]
+        let softBreaks: Set<Character> = [".", "!", ";", ":"]
+        let chars = Array(text)
+        var sentences: [String] = []
+        var current = ""
+        for (i, ch) in chars.enumerated() {
+            if hardBreaks.contains(ch) {
+                sentences.append(current)
+                current = ""
+            } else if softBreaks.contains(ch),
+                      i + 1 == chars.count || chars[i + 1].isWhitespace {
+                sentences.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        sentences.append(current)
+        return sentences
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// A sentence built around a finite verb is describing the world, not
+    /// announcing an action: "One moment of silence IS observed…", "Searching
+    /// your email TURNED up nothing.", "Opening hours ARE 9 to 5."
+    private static func isStatement(_ sentence: String) -> Bool {
+        let markers = [" is ", " are ", " was ", " were ", " turned ",
+                       " has ", " have ", " had "]
+        return markers.contains { sentence.contains($0) }
+    }
+
+    /// True when `sentence` (already lowercased and separator-trimmed) is a
+    /// short, gerund-led announcement. "opening it now" → true; "the file is
+    /// open now" → false; "interesting" → false; "reading between the lines,
+    /// the sender wants an extension" → false (fronted participial clause).
+    private static func announcesAction(_ sentence: String) -> Bool {
+        // Announcements are short; a long closing sentence is content.
+        guard sentence.count <= 80 else { return false }
+        // A comma means a clause follows — that's a sentence about something,
+        // not a bare "doing it now" beat. Statements are excluded outright.
+        guard !sentence.contains(","), !isStatement(sentence) else { return false }
+
+        var words = sentence.split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return false }
+        // "now opening the file" — the marker may precede the gerund.
+        if words[0] == "now", words.count >= 2 { words.removeFirst() }
+
+        let head = words[0].trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard head.hasSuffix("ing"), head.count >= 5 else { return false }
+
+        // Gerund-shaped words that open ordinary statements, not announcements.
+        let nonActionIng: Set<String> = [
+            "interesting", "amazing", "nothing", "something", "everything",
+            "anything", "morning", "evening", "during", "according",
+            "regarding", "assuming", "considering", "depending",
+            "existing", "remaining", "missing", "following", "outstanding",
+            "warning", "meaning", "speaking", "being",
+        ]
+        return !nonActionIng.contains(head)
     }
 
     // MARK: - Transient Error Classification

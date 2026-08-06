@@ -116,6 +116,8 @@ public final class ErrorRecoveryMiddleware: AgentMiddleware {
 
             var guidance = "[Error Recovery] \(result.toolName) failed: \(String(errorMsg.prefix(150)))\n"
             guidance += "Suggestion: \(strategy.guidance)\n"
+            guidance += "The action did NOT happen. Never tell the user it did — "
+            guidance += "either retry another way or state plainly what failed.\n"
 
             if let alternatives = Self.alternatives[result.toolName], !alternatives.isEmpty {
                 let available = alternatives.filter { !failedTools.contains($0) }

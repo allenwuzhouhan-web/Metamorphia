@@ -13,9 +13,9 @@ public enum ConversationContinuationOutcome: Sendable {
     public var userMessage: String {
         switch self {
         case .placed(let appName, let count):
-            return "Placed a \(count)-character draft in \(appName). Review it and press Send yourself."
+            return "Pasted a \(count)-character draft into \(appName) — check it landed in the compose field before you press Send."
         case .placedDirect(let appName, let recipient, let count):
-            return "Placed a \(count)-character message to \(recipient) in \(appName). Review it and press Send yourself."
+            return "Pasted a \(count)-character message for \(recipient) into \(appName) — make sure it's in the right conversation before you press Send."
         case .cancelled:
             return "Draft cancelled."
         case .needsUserInput(let message):

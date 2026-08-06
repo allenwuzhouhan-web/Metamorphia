@@ -158,6 +158,11 @@ public struct DesignDeckTool: ToolDefinition {
         }
 
         return """
+        PREVIEW ONLY — nothing has been applied to the deck yet. The user \
+        sees a card with an Apply button and must press it themselves. \
+        Describe the proposal in future/conditional terms ("this would…"), \
+        never as completed work.
+
         \(resolved.summary)
 
         [PPT_DESIGN]
@@ -243,6 +248,10 @@ public struct RewriteSlidesTool: ToolDefinition {
         }
 
         return """
+        PREVIEW ONLY — no slide text has been changed yet. The user sees a \
+        card with an Apply button and must press it themselves. Describe the \
+        rewrite as a proposal, never as completed work.
+
         \(resolved.summary)
 
         [PPT_REWRITE]

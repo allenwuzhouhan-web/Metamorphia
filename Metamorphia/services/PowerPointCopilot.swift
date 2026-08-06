@@ -1991,15 +1991,27 @@ enum PowerPointCopilot {
             activate
             try
                 set slide of active window to slide \(slideIndex) of active presentation
+                return "ok"
             on error
                 try
                     select slide \(slideIndex) of active presentation
+                    return "ok"
+                on error errMsg
+                    return "failed: " & errMsg
                 end try
             end try
         end tell
         """
         do {
-            try await AppleScriptHelper.execute(script, timeoutSeconds: automationTimeoutSeconds)
+            let reply = try await AppleScriptHelper.execute(script, timeoutSeconds: automationTimeoutSeconds)?.stringValue ?? ""
+            guard reply == "ok" else {
+                let detail = reply.replacingOccurrences(of: "failed: ", with: "")
+                return PowerPointRewriteOutcome(
+                    success: false,
+                    message: "PowerPoint refused the jump to slide \(slideIndex)"
+                        + (detail.isEmpty ? "." : " — \(detail)")
+                )
+            }
             return PowerPointRewriteOutcome(success: true, message: "Jumped to slide \(slideIndex) in \(presentationTitle).")
         } catch where (error as NSError).code == 408 {
             return PowerPointRewriteOutcome(success: false, message: "PowerPoint did not finish the jump command within \(Int(automationTimeoutSeconds)) seconds.")

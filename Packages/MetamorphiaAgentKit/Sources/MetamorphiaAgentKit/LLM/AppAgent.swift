@@ -125,6 +125,7 @@ public enum AppAgent {
         ]
 
         var finalText = ""
+        var promiseNudged = false
 
         for iteration in 0..<config.maxIterations {
             if Task.isCancelled { break }
@@ -153,7 +154,17 @@ public enum AppAgent {
             )))
 
             guard let toolCalls = response.toolCalls, !toolCalls.isEmpty else {
-                finalText = response.text ?? "Done."
+                let text = response.text ?? "Done."
+                // A sub-agent that merely announces its next step would report
+                // that promise upward as the subtask's "result". Same guard as
+                // the main loop, one nudge only.
+                if !promiseNudged, AgentLoop.promisesFollowUp(text), !Task.isCancelled {
+                    promiseNudged = true
+                    messages.append(response.rawMessage)
+                    messages.append(ChatMessage(role: "system", content: AgentLoop.unfulfilledPromiseNudge))
+                    continue
+                }
+                finalText = text
                 break
             }
 
@@ -176,7 +187,9 @@ public enum AppAgent {
                     content: r.result,
                     tool_call_id: r.toolCallId
                 ))
-                toolsUsed.append(r.toolName)
+                if r.success {
+                    toolsUsed.append(r.toolName)
+                }
 
                 extractSharedData(toolName: r.toolName, result: r.result, into: &sharedDataCollected)
             }
@@ -189,6 +202,12 @@ public enum AppAgent {
                     result: String(resultText.prefix(200))
                 )
             }
+        }
+
+        // The iteration budget can drain with every response still a tool
+        // call — no text-only turn ever arrived to become the result.
+        if finalText.isEmpty {
+            finalText = "Stopped: subtask iteration budget exhausted before a final answer."
         }
 
         let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -256,7 +275,10 @@ public enum AppAgent {
         var prompt = """
         You are an AppAgent — a focused executor for a specific subtask. \
         Complete your assigned subtask efficiently using the available tools. \
-        Do not attempt work outside your subtask scope.
+        Do not attempt work outside your subtask scope. Act only through \
+        tool calls: never reply that you are about to do or are doing a \
+        step — either the tool call is in this response, or your text \
+        reports the already-completed result.
 
         \(blackboardContext)
         """

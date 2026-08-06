@@ -235,6 +235,7 @@ public final class AdaptiveResponseMiddleware: AgentMiddleware, @unchecked Senda
             lines.append("## Response Style: Execute")
             lines.append("This is a direct command. Execute it and confirm briefly.")
             lines.append("Keep your text response under 2 sentences.")
+            lines.append("Confirm means report what a tool call in this same turn already did. Never write that you are doing or will do something without the tool call in this response — text alone performs nothing.")
         case .debugging:
             lines.append("## Response Style: Diagnostic")
             lines.append("The user is troubleshooting. Be systematic and empathetic.")
