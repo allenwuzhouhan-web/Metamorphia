@@ -93,7 +93,15 @@ struct NotchNotesView: View {
     @State private var editorImageData: Data? = nil
     @State private var editorColorIndex: Int = 0
     @State private var editorNoteId: UUID?
+    /// Styled body loaded from the note's RTF sidecar; nil for plain notes.
+    @State private var editorStyledText: NSAttributedString?
     @State private var autoSaveTask: Task<Void, Never>?
+    @StateObject private var stickyController = StickyNoteController()
+    @State private var exportSuppressionToken = UUID()
+    /// Menus (strip export/paper menus, card context menus) track outside the
+    /// notch's hover area; without suppression the notch closes under them.
+    @State private var menuSuppressionToken = UUID()
+    @State private var menuTrackingObservers: [NSObjectProtocol] = []
 
     @Default(.enableNotes) var enableNotes
     
@@ -121,10 +129,14 @@ struct NotchNotesView: View {
                             content: $editorContent,
                             imageData: $editorImageData,
                             colorIndex: $editorColorIndex,
+                            styledText: editorStyledText,
+                            controller: stickyController,
                             onSave: saveNote,
                             onCancel: cancelEdit,
+                            onExport: exportEditorNote,
                             isNew: isEditingNewNote
                         )
+                        .id(editorNoteId)
                         .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .trailing)))
                     } else {
                         NoteListView(
@@ -135,7 +147,8 @@ struct NotchNotesView: View {
                             onDeleteItem: deleteNoteItem,
                             onClearAll: clearAllNotes,
                             onTogglePin: togglePin,
-                            onCreateFromClipboard: createNoteFromClipboard
+                            onCreateFromClipboard: createNoteFromClipboard,
+                            onExport: exportSavedNote
                         )
                         .transition(.asymmetric(insertion: .move(edge: .leading), removal: .move(edge: .leading)))
                     }
@@ -158,12 +171,33 @@ struct NotchNotesView: View {
         .frame(maxHeight: .infinity)
         .onAppear {
             updateLayoutState()
+
+            guard menuTrackingObservers.isEmpty else { return }
+            let viewModel = vm
+            let token = menuSuppressionToken
+            let began = NotificationCenter.default.addObserver(
+                forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { viewModel.setAutoCloseSuppression(true, token: token) }
+            }
+            let ended = NotificationCenter.default.addObserver(
+                forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { viewModel.setAutoCloseSuppression(false, token: token) }
+            }
+            menuTrackingObservers = [began, ended]
         }
         .onDisappear {
             if isEditingNewNote || selectedNoteId != nil {
                 persistNote()
             }
             coordinator.notesLayoutState = .list
+
+            for observer in menuTrackingObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            menuTrackingObservers = []
+            vm.setAutoCloseSuppression(false, token: menuSuppressionToken)
         }
         .onChange(of: isEditingNewNote) { _, _ in
             updateLayoutState()
@@ -189,13 +223,29 @@ struct NotchNotesView: View {
         .onChange(of: editorColorIndex) { _, _ in
             scheduleAutoSave()
         }
+        .onChange(of: editorImageData) { _, _ in
+            scheduleAutoSave()
+        }
+        .onChange(of: stickyController.documentRevision) { _, _ in
+            // Attribute-only edits (highlighting) don't move the plain-text
+            // mirror; the revision counter is how they reach autosave.
+            scheduleAutoSave()
+        }
     }
     
     // MARK: - Actions
     
     private func handlePaste() {
+        // A focused text field (title, search) owns its own paste — the hidden
+        // interceptor otherwise swallows Cmd+V window-wide and text would land
+        // in the note body instead.
+        if let fieldEditor = NSApp.keyWindow?.firstResponder as? NSTextView, fieldEditor.isFieldEditor {
+            fieldEditor.paste(nil)
+            return
+        }
+
         let pasteboard = NSPasteboard.general
-        
+
         // Check for file URLs first (higher quality source than icons)
         if let fileURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
             let imageExtensions = ["jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "webp", "heic", "heif"]
@@ -218,8 +268,9 @@ struct NotchNotesView: View {
         // Handle text paste
         if let text = pasteboard.string(forType: .string) {
             if isEditingNewNote || selectedNoteId != nil {
-                // In editor: insert text at the end of content since we intercepted the shortcut
-                editorContent.append(text)
+                // In editor: we intercepted the shortcut, so hand the text to the
+                // text view — it lands at the caret and keeps styling intact.
+                stickyController.insertAtCaret(text)
             } else {
                 // Not in editor: create a new note with the pasted text
                 createNoteWithContent(text)
@@ -237,6 +288,7 @@ struct NotchNotesView: View {
                 editorContent = ""
                 editorImageData = data
                 editorColorIndex = 0
+                editorStyledText = nil
                 editorNoteId = UUID()
                 isEditingNewNote = true
             }
@@ -248,22 +300,27 @@ struct NotchNotesView: View {
         editorContent = content
         editorImageData = nil
         editorColorIndex = 0
+        editorStyledText = nil
         editorNoteId = UUID()
         isEditingNewNote = true
     }
-    
+
     private func createNote() {
         editorTitle = ""
         editorContent = ""
         editorImageData = nil
         editorColorIndex = 0 // Default Yellow
+        editorStyledText = nil
         editorNoteId = UUID()
         isEditingNewNote = true
     }
-    
+
     private func selectNote(_ note: NoteItem) {
         editorTitle = note.title
-        editorContent = note.content
+        editorStyledText = note.getStyledText() // Highlights from the RTF sidecar
+        // Keep the plain mirror identical to what the editor shows — a sidecar
+        // can be newline-normalized relative to the stored content.
+        editorContent = editorStyledText?.string ?? note.content
         editorImageData = note.getImageData() // Load from disk
         editorColorIndex = note.colorIndex
         editorNoteId = note.id
@@ -290,6 +347,8 @@ struct NotchNotesView: View {
             fileName = name
         }
 
+        let rtfFileName = persistStyledSidecar(id: id, existing: notes.first(where: { $0.id == id }))
+
         if let index = notes.firstIndex(where: { $0.id == id }) {
             // Update
             if let oldFileName = notes[index].imageFileName, oldFileName != fileName {
@@ -297,10 +356,13 @@ struct NotchNotesView: View {
                 try? FileManager.default.removeItem(at: oldFileURL)
             }
 
-            notes[index].title = editorTitle
+            // Same fallback as the create path, or autosave would flip an
+            // untitled note between "Untitled Note" and "".
+            notes[index].title = editorTitle.isEmpty ? "Untitled Note" : editorTitle
             notes[index].content = editorContent
             notes[index].imageFileName = fileName
             notes[index].colorIndex = editorColorIndex
+            notes[index].rtfFileName = rtfFileName
         } else {
             // Create
             let newNote = NoteItem(
@@ -310,12 +372,57 @@ struct NotchNotesView: View {
                 creationDate: now,
                 colorIndex: editorColorIndex,
                 isPinned: false,
-                imageFileName: fileName
+                imageFileName: fileName,
+                rtfFileName: rtfFileName
             )
             notes.insert(newNote, at: 0)
         }
 
         savedNotes = notes
+    }
+
+    /// Write (or drop) the RTF sidecar carrying the note's highlights. A note
+    /// only keeps a sidecar while it actually has highlighted text. When the
+    /// live text view is already gone, an unchanged body keeps its old sidecar.
+    private func persistStyledSidecar(id: UUID, existing: NoteItem?) -> String? {
+        let name = "note_rtf_\(id.uuidString).rtf"
+        let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(name)
+
+        guard let styled = stickyController.styledText(), styled.string == editorContent else {
+            if let existing, existing.content == editorContent {
+                return existing.rtfFileName
+            }
+            try? FileManager.default.removeItem(at: fileURL)
+            return nil
+        }
+
+        if StickyInk.hasMarker(styled),
+           let data = styled.rtf(
+               from: NSRange(location: 0, length: styled.length),
+               documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+           ) {
+            try? data.write(to: fileURL)
+            return name
+        }
+        try? FileManager.default.removeItem(at: fileURL)
+        return nil
+    }
+
+    // MARK: - Export
+
+    /// Export the note currently open in the editor, unsaved edits included.
+    private func exportEditorNote(as format: NoteExporter.Format) {
+        let styled = stickyController.styledText() ?? NSAttributedString(string: editorContent)
+        // The export panel steals key from the notch — hold it open while modal.
+        vm.setAutoCloseSuppression(true, token: exportSuppressionToken)
+        NoteExporter.export(title: editorTitle, styledContent: styled, colorIndex: editorColorIndex, as: format)
+        vm.setAutoCloseSuppression(false, token: exportSuppressionToken)
+    }
+
+    private func exportSavedNote(_ note: NoteItem, as format: NoteExporter.Format) {
+        vm.setAutoCloseSuppression(true, token: exportSuppressionToken)
+        NoteExporter.export(note, as: format)
+        vm.setAutoCloseSuppression(false, token: exportSuppressionToken)
     }
 
     private func scheduleAutoSave() {
@@ -370,36 +477,25 @@ struct NotchNotesView: View {
         var notes = savedNotes
         for index in indexSet {
             if index < notes.count {
-                if let fileName = notes[index].imageFileName {
-                    let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
+                notes[index].removeSidecarFiles()
             }
         }
         notes.remove(atOffsets: indexSet)
         savedNotes = notes
     }
-    
+
     private func deleteNoteItem(_ note: NoteItem) {
         var notes = savedNotes
         if let index = notes.firstIndex(where: { $0.id == note.id }) {
-            // Clean up image file
-            if let fileName = notes[index].imageFileName {
-                let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
-                try? FileManager.default.removeItem(at: fileURL)
-            }
+            notes[index].removeSidecarFiles()
             notes.remove(at: index)
             savedNotes = notes
         }
     }
-    
+
     private func clearAllNotes() {
-        // Clean up all image files
         for note in savedNotes {
-            if let fileName = note.imageFileName {
-                let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
-                try? FileManager.default.removeItem(at: fileURL)
-            }
+            note.removeSidecarFiles()
         }
         savedNotes.removeAll()
     }
@@ -426,10 +522,15 @@ struct NotchNotesView: View {
         autoSaveTask = nil
         isEditingNewNote = false
         selectedNoteId = nil
-        // Tiny delay to clear state after animation
+        // Tiny delay to clear state after animation. A new session can start
+        // inside the window (reopen a note, paste into a fresh one) — never
+        // wipe that one's buffer.
+        let closingId = editorNoteId
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard editorNoteId == closingId, !isEditingNewNote, selectedNoteId == nil else { return }
             editorTitle = ""
             editorContent = ""
+            editorStyledText = nil
         }
         updateLayoutState()
     }
@@ -661,6 +762,11 @@ struct NoteListView: View {
     let onClearAll: () -> Void
     let onTogglePin: (NoteItem) -> Void
     let onCreateFromClipboard: () -> Void
+    let onExport: (NoteItem, NoteExporter.Format) -> Void
+
+    /// Hand-stuck tilts for the wall, cycled by position; a hover straightens
+    /// the card out.
+    private static let tilts: [Double] = [-1.1, 0.8, -0.5, 1.2, 0.4, -0.9]
 
     @Default(.enableNoteSearch) var enableNoteSearch
     @Default(.enableNoteColorFiltering) var enableNoteColorFiltering
@@ -801,9 +907,9 @@ struct NoteListView: View {
                                 }
                                 .buttonStyle(.plain)
                                 
-                                ForEach(0..<NoteItem.colors.count, id: \.self) { index in
+                                ForEach(0..<NoteItem.paperColors.count, id: \.self) { index in
                                     Circle()
-                                        .fill(NoteItem.colors[index])
+                                        .fill(NoteItem.paperColors[index])
                                         .frame(width: 14, height: 14)
                                         .overlay(
                                             Circle()
@@ -842,16 +948,17 @@ struct NoteListView: View {
             } else {
                 ZStack {
                     ScrollView {
-                        let useGrid = sortedNotes.count > 3
-                        let columns = useGrid ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)] : [GridItem(.flexible())]
-                        
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(sortedNotes) { note in
-                                NoteRow(
-                                    note: note, 
+                        // The sticky wall: every note is a miniature paper square.
+                        let columns = [GridItem(.adaptive(minimum: 165, maximum: 250), spacing: 10)]
+
+                        LazyVGrid(columns: columns, spacing: 12) {
+                            ForEach(Array(sortedNotes.enumerated()), id: \.element.id) { index, note in
+                                StickyNoteCard(
+                                    note: note,
+                                    tilt: Self.tilts[index % Self.tilts.count],
                                     onDelete: { onDeleteItem(note) },
                                     onTogglePin: { onTogglePin(note) },
-                                    isCompact: useGrid
+                                    onExport: { format in onExport(note, format) }
                                 )
                                 .contentShape(Rectangle())
                                 .onTapGesture {
@@ -860,6 +967,7 @@ struct NoteListView: View {
                             }
                         }
                         .padding(.horizontal, 16)
+                        .padding(.top, 6)
                         .padding(.bottom, 20)
                     }
 
@@ -902,162 +1010,126 @@ struct NoteListView: View {
     }
 }
 
-struct NoteRow: View {
+/// A note on the wall, drawn as a miniature sticky: paper body, darker
+/// same-hue strip along the top, ink text. Sits slightly hand-tilted until a
+/// hover straightens and lifts it. Everything beyond open/delete lives in the
+/// context menu.
+struct StickyNoteCard: View {
     let note: NoteItem
+    let tilt: Double
     let onDelete: () -> Void
     let onTogglePin: () -> Void
-    let isCompact: Bool
+    let onExport: (NoteExporter.Format) -> Void
     @State private var isHovered = false
-    @State private var isCopied = false
     @State private var thumbnail: NSImage?
     @Default(.enableNotePinning) var enableNotePinning
-    
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            HStack(spacing: isCompact ? 8 : 12) {
-                // Color Indicator
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(note.color)
-                    .frame(width: isCompact ? 3 : 4)
-                    .padding(.vertical, isCompact ? 4 : 2)
-                
-                VStack(alignment: .leading, spacing: isCompact ? 1 : 4) {
-                    HStack(spacing: 4) {
-                        if note.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: isCompact ? 7 : 8))
-                                .foregroundStyle(note.color)
-                        }
-                        Text(note.title)
-                            .font(.system(size: isCompact ? 12 : 14, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    
-                    Text(note.content.isEmpty ? "No content" : note.content)
-                        .font(.system(size: isCompact ? 10 : 12))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(isCompact ? 1 : 2)
-                        .multilineTextAlignment(.leading)
-                }
-                .animation(.easeInOut(duration: 0.2), value: isHovered)
-                
-                Spacer(minLength: 0)
-            }
-            .padding(.trailing, isCompact ? 50 : 130) // Standardized padding for alignment
-            .padding(isCompact ? 8 : 12)
-                
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(isHovered ? 0.12 : 0.08))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(note.color.opacity(0.2), lineWidth: 1)
-                )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12)) // Ensure everything stays inside the frame
-        .overlay(alignment: .trailing) {
-            HStack(spacing: 8) {
+        VStack(spacing: 0) {
+            // The strip: delete on hover (where Stickies keeps its close box),
+            // pin state, age.
+            HStack(spacing: 5) {
                 if isHovered {
-                    HStack(spacing: isCompact ? 3 : 4) {
-                        if enableNotePinning {
-                            Button(action: onTogglePin) {
-                                Image(systemName: note.isPinned ? "pin.slash.fill" : "pin.fill")
-                                    .font(.system(size: isCompact ? 9 : 11))
-                                    .foregroundStyle(.white)
-                                    .padding(isCompact ? 5 : 6)
-                                    .background(Color.white.opacity(0.2))
-                                    .clipShape(Circle())
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                        }
-
-                        Button(action: {
-                            let pasteboard = NSPasteboard.general
-                            pasteboard.clearContents()
-                            pasteboard.setString(note.content, forType: .string)
-
-                            // Also copy image data if present. Read + decode off the main thread so a
-                            // large note image doesn't allocate a full uncompressed TIFF buffer on the UI.
-                            let noteForCopy = note
-                            Task.detached(priority: .userInitiated) {
-                                guard let imageData = noteForCopy.getImageData(),
-                                      let tiffData = NSImage(data: imageData)?.tiffRepresentation else { return }
-                                await MainActor.run {
-                                    pasteboard.setData(tiffData, forType: .tiff)
-                                }
-                            }
-
-                            withAnimation {
-                                isCopied = true
-                            }
-
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                withAnimation {
-                                    isCopied = false
-                                }
-                            }
-                        }) {
-                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: isCompact ? 9 : 11))
-                                .foregroundStyle(isCopied ? .green : .white)
-                                .padding(isCompact ? 5 : 6)
-                                .background(Color.white.opacity(0.2))
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(PlainButtonStyle())
-
-                        Button(action: onDelete) {
-                            Image(systemName: "trash")
-                                .font(.system(size: isCompact ? 9 : 11))
-                                .foregroundStyle(.red)
-                                .padding(isCompact ? 5 : 6)
-                                .background(Color.white.opacity(0.2))
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(PlainButtonStyle())
+                    Button(action: onDelete) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(StickyInk.inkColor.opacity(0.6))
+                            .frame(width: 12, height: 12)
+                            .background(Circle().fill(StickyInk.inkColor.opacity(0.12)))
                     }
-                    .padding(.horizontal, isCompact ? 6 : 8)
-                    .padding(.vertical, isCompact ? 2 : 3)
-                    .background(
-                        Capsule()
-                            .fill(Color(white: 0.12)) // Softer dark gray, not solid black
-                            .overlay(
-                                Capsule()
-                                    .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.3), radius: 3)
-                    )
-                    .padding(.vertical, 4) // Ensure it stays within note borders
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .trailing)), removal: .opacity))
-                } else if !isCompact {
-                    Text(timeAgoString(from: note.creationDate))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary.opacity(0.6))
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
                 }
-                
+                if note.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 7))
+                        .foregroundStyle(StickyInk.inkColor.opacity(0.55))
+                }
+                Spacer(minLength: 0)
+                Text(timeAgoString(from: note.creationDate))
+                    .font(.system(size: 9))
+                    .foregroundStyle(StickyInk.inkColor.opacity(0.45))
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 17)
+            .frame(maxWidth: .infinity)
+            .background(note.stripColor)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(note.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(StickyInk.inkColor)
+                    .lineLimit(1)
+
+                Text(note.content.isEmpty ? "No content" : note.content)
+                    .font(.system(size: 10))
+                    .foregroundStyle(StickyInk.inkColor.opacity(note.content.isEmpty ? 0.4 : 0.75))
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 0)
+
                 if let nsImage = thumbnail {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: isCompact ? 32 : 50, height: isCompact ? 32 : 50)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.2), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.3), radius: 3, x: 0, y: 1)
-                        .padding(.trailing, isCompact ? 4 : 8)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 30, height: 30)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(StickyInk.inkColor.opacity(0.15), lineWidth: 1))
+                    }
                 }
             }
-            .padding(.trailing, isCompact ? 2 : 4)
+            .padding(9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .frame(height: 112)
+        .background(note.paperColor)
+        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+        .rotationEffect(.degrees(isHovered ? 0 : tilt))
+        .scaleEffect(isHovered ? 1.03 : 1)
+        .shadow(color: .black.opacity(isHovered ? 0.5 : 0.32), radius: isHovered ? 7 : 4, x: 0, y: 3)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isHovered)
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.2)) {
-                isHovered = hovering
+            isHovered = hovering
+        }
+        .contextMenu {
+            if enableNotePinning {
+                Button(note.isPinned ? "Unpin" : "Pin", action: onTogglePin)
             }
+            Button("Copy", action: copyNote)
+            Menu("Export") {
+                ForEach(NoteExporter.Format.allCases) { format in
+                    Button(format.rawValue) { onExport(format) }
+                }
+            }
+            Divider()
+            Button("Delete", role: .destructive, action: onDelete)
         }
         .task(id: note.imageFileName) {
             await loadThumbnail()
+        }
+    }
+
+    private func copyNote() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(note.content, forType: .string)
+
+        // Also copy image data if present. Read + decode off the main thread so a
+        // large note image doesn't allocate a full uncompressed TIFF buffer on the UI.
+        let noteForCopy = note
+        Task.detached(priority: .userInitiated) {
+            guard let imageData = noteForCopy.getImageData(),
+                  let tiffData = NSImage(data: imageData)?.tiffRepresentation else { return }
+            await MainActor.run {
+                pasteboard.setData(tiffData, forType: .tiff)
+            }
+        }
+
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         }
     }
 
@@ -1066,16 +1138,15 @@ struct NoteRow: View {
             thumbnail = nil
             return
         }
-        // Decode at the larger displayed size (50pt) so the thumbnail stays crisp in both grid modes.
         if let cached = NoteImageThumbnails.cachedThumbnail(fileName: fileName, maxPixelSize: Self.maxPixelSize) {
             thumbnail = cached
             return
         }
         let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
-        thumbnail = await NoteImageThumbnails.thumbnail(fileURL: fileURL, fileName: fileName, pointSize: 50)
+        thumbnail = await NoteImageThumbnails.thumbnail(fileURL: fileURL, fileName: fileName, pointSize: 30)
     }
 
-    private static let maxPixelSize = Int((50 * (NSScreen.main?.backingScaleFactor ?? 2.0)).rounded())
+    private static let maxPixelSize = Int((30 * (NSScreen.main?.backingScaleFactor ?? 2.0)).rounded())
 
     private func timeAgoString(from date: Date) -> String {
         let interval = Date().timeIntervalSince(date)
@@ -1086,117 +1157,198 @@ struct NoteRow: View {
     }
 }
 
+/// The open note, drawn as a full sticky: a darker same-hue strip along the
+/// top carries the chrome (back, pen tools, export, paper color, done), and
+/// everything below it is paper — bold ink title, then the leveled-list body.
 struct NoteEditorView: View {
     @Binding var title: String
     @Binding var content: String
     @Binding var imageData: Data?
     @Binding var colorIndex: Int
+    let styledText: NSAttributedString?
+    @ObservedObject var controller: StickyNoteController
     let onSave: () -> Void
     let cancelAction: () -> Void
+    let onExport: (NoteExporter.Format) -> Void
     let isNew: Bool
-    
-    init(title: Binding<String>, content: Binding<String>, imageData: Binding<Data?>, colorIndex: Binding<Int>, onSave: @escaping () -> Void, onCancel: @escaping () -> Void, isNew: Bool) {
+
+    init(
+        title: Binding<String>,
+        content: Binding<String>,
+        imageData: Binding<Data?>,
+        colorIndex: Binding<Int>,
+        styledText: NSAttributedString?,
+        controller: StickyNoteController,
+        onSave: @escaping () -> Void,
+        onCancel: @escaping () -> Void,
+        onExport: @escaping (NoteExporter.Format) -> Void,
+        isNew: Bool
+    ) {
         self._title = title
         self._content = content
         self._imageData = imageData
         self._colorIndex = colorIndex
+        self.styledText = styledText
+        self.controller = controller
         self.onSave = onSave
         self.cancelAction = onCancel
+        self.onExport = onExport
         self.isNew = isNew
     }
 
-    @FocusState private var isContentFocused: Bool
     @State private var previewImage: NSImage?
+
+    private static let paperNames = ["Yellow", "Blue", "Pink", "Green", "Purple", "Orange"]
+
+    private var paper: Color { paletteColor(NoteItem.paperColors) }
+    private var strip: Color { paletteColor(NoteItem.stripColors) }
+
+    private func paletteColor(_ palette: [Color]) -> Color {
+        (0..<palette.count).contains(colorIndex) ? palette[colorIndex] : palette[0]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Toolbar
-            HStack {
-                Button(action: cancelAction) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                        Text("Notes")
-                    }
-                    .font(.system(size: 15, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(PlainButtonStyle())
-                
-                Spacer()
-                
-                Button(action: onSave) {
-                    Text("Done")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(NoteItem.colors[colorIndex])
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-            .padding(16)
-            
-            // Title & Color Picker Row
-            HStack(alignment: .center, spacing: 12) {
-                TextField("Title", text: $title)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .textFieldStyle(.plain)
-                
-                Spacer()
-                
-                // Color Picker
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(0..<NoteItem.colors.count, id: \.self) { index in
-                            Circle()
-                                .fill(NoteItem.colors[index])
-                                .frame(width: 16, height: 16)
-                                .overlay(
-                                    Circle()
-                                        .stroke(Color.white, lineWidth: colorIndex == index ? 2 : 0)
-                                        .padding(-2)
-                                )
-                                .onTapGesture {
-                                    withAnimation {
-                                        colorIndex = index
-                                    }
-                                }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 4)
-                }
-                .frame(maxWidth: 160)
-            }
-            .padding(.leading, 16)
-            .padding(.trailing, 4)
-            .padding(.bottom, 8)
-            
-            Divider()
-                .background(Color.white.opacity(0.1))
+            stripBar
+            paperBody
+        }
+        .background(paper)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 5)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+        // The paper is light inside a dark panel; native controls on it
+        // (text fields, menus) should render for light surroundings.
+        .environment(\.colorScheme, .light)
+        .onChange(of: imageData, initial: true) { _, newData in
+            // Decode the attached image once when it changes instead of on every
+            // body recompute (the text binding makes body run on each keystroke).
+            previewImage = newData.flatMap { NSImage(data: $0) }
+        }
+    }
 
+    // MARK: Strip
 
-            
-            // Content Input
+    private var stripBar: some View {
+        HStack(spacing: 12) {
+            Button(action: cancelAction) {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Notes")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(StickyInk.inkColor.opacity(0.6))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 0)
+
+            Button(action: controller.toggleOrderedList) {
+                stripIcon("list.number", active: false)
+            }
+            .buttonStyle(.plain)
+            .help("Numbered list")
+
+            Button(action: controller.toggleHighlight) {
+                stripIcon("highlighter", active: controller.highlightArmed)
+            }
+            .buttonStyle(.plain)
+            .help("Highlight (⌘⇧H)")
+
+            Menu {
+                ForEach(NoteExporter.Format.allCases) { format in
+                    Button(format.rawValue) { onExport(format) }
+                }
+            } label: {
+                stripIcon("square.and.arrow.down", active: false)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Export note")
+
+            Menu {
+                Picker("Paper", selection: $colorIndex) {
+                    ForEach(0..<NoteItem.paperColors.count, id: \.self) { index in
+                        Text(Self.paperNames[index]).tag(index)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Circle()
+                    .fill(paper)
+                    .overlay(Circle().strokeBorder(StickyInk.inkColor.opacity(0.35), lineWidth: 1))
+                    .frame(width: 12, height: 12)
+                    .padding(.vertical, 3)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Paper color")
+
+            Button(action: onSave) {
+                Text("Done")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(StickyInk.inkColor)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .frame(maxWidth: .infinity)
+        .background(strip)
+    }
+
+    private func stripIcon(_ systemName: String, active: Bool) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(StickyInk.inkColor.opacity(active ? 1 : 0.6))
+            .frame(width: 20, height: 18)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(StickyInk.inkColor.opacity(active ? 0.14 : 0))
+            )
+            .contentShape(Rectangle())
+    }
+
+    // MARK: Paper
+
+    private var paperBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TextField("Title", text: $title)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(StickyInk.inkColor)
+                .tint(StickyInk.inkColor)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 2)
+
             ZStack(alignment: .topLeading) {
                 if content.isEmpty { // Placeholder
-                    Text("Start typing...")
-                        .font(.system(size: 13, design: .rounded)) // Reduced from 14
-                        .foregroundStyle(.secondary.opacity(0.5))
-                        .padding(.top, 10)
-                        .padding(.leading, 12)
+                    Text("Start typing…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(StickyInk.inkColor.opacity(0.35))
+                        .padding(.top, 8)
+                        .padding(.leading, 19)
                         .allowsHitTesting(false)
                 }
-                
-                TextEditor(text: $content)
-                    .font(.system(size: 13, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineSpacing(4)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .padding(.bottom, 20)
-                    .padding(.trailing, imageData != nil ? 75 : 0) // Reduced from 100
-                    .focused($isContentFocused)
-                    .frame(maxHeight: .infinity)
-                    .background(Color.white.opacity(0.05))
-                
+
+                StickyNoteTextView(
+                    text: $content,
+                    initialStyledText: styledText,
+                    controller: controller,
+                    fontSize: 13,
+                    autofocus: isNew
+                )
+                .padding(.horizontal, 9)
+                .padding(.trailing, imageData != nil ? 70 : 0)
+                .frame(maxHeight: .infinity)
+
                 // Image Overlay in Bottom Right
                 if let nsImage = previewImage {
                     VStack {
@@ -1207,11 +1359,11 @@ struct NoteEditorView: View {
                                 Image(nsImage: nsImage)
                                     .resizable()
                                     .aspectRatio(contentMode: .fill)
-                                    .frame(width: 55, height: 55) // Reduced from 80
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.2), lineWidth: 1))
-                                    .shadow(color: .black.opacity(0.5), radius: 5, x: 0, y: 2)
-                                
+                                    .frame(width: 55, height: 55)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(StickyInk.inkColor.opacity(0.2), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
+
                                 Button(action: {
                                     withAnimation {
                                         imageData = nil
@@ -1219,47 +1371,33 @@ struct NoteEditorView: View {
                                 }) {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 14))
-                                        .foregroundStyle(.white.opacity(0.9), .black.opacity(0.6))
+                                        .foregroundStyle(.white.opacity(0.95), StickyInk.inkColor.opacity(0.6))
                                 }
                                 .buttonStyle(.plain)
                                 .offset(x: 4, y: -4) // Move out slightly for better accessibility
                             }
                             .padding(12)
-                            .padding(.bottom, 20) // Moved higher as requested
                         }
                     }
                 }
-                
+
                 if Defaults[.enableNoteCharCount] {
+                    // Bottom-left; the attached image already owns bottom-right.
                     VStack {
                         Spacer()
                         HStack {
-                            Spacer()
                             Text("\(content.count) chars")
                                 .font(.system(size: 10, weight: .medium))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary.opacity(0.5))
-                                .padding(4)
-                                .background(Color.black.opacity(0.5))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                .padding(8)
+                                .foregroundStyle(StickyInk.inkColor.opacity(0.4))
+                                .padding(6)
+                            Spacer()
                         }
                     }
                     .allowsHitTesting(false)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity) // Ensure VStack takes full space
-        .background(Color.black) // Ensure solid background
-        .onAppear {
-            if isNew {
-                isContentFocused = true
-            }
-        }
-        .onChange(of: imageData, initial: true) { _, newData in
-            // Decode the attached image once when it changes instead of on every
-            // body recompute (the TextEditor binding makes body run on each keystroke).
-            previewImage = newData.flatMap { NSImage(data: $0) }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

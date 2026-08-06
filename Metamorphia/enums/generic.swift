@@ -111,7 +111,9 @@ enum NotesLayoutState: Equatable {
         case .split:
             return 260
         case .editor:
-            return 320
+            // The sticky editor carries its strip, title row and outer paper
+            // margin on top of the writing area.
+            return 340
         }
     }
 }

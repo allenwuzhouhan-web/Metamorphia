@@ -13,19 +13,27 @@ import SwiftUI
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            titleBar
-            Divider().overlay(Color.white.opacity(0.08))
-            tile
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        if tool == .notes {
+            // The sticky IS the panel: paper and strip replace the glass
+            // chrome, and the strip carries its own close box.
+            NotesScratchpadView(onClose: onClose)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .frame(minWidth: 320, minHeight: 360)
+        } else {
+            VStack(spacing: 0) {
+                titleBar
+                Divider().overlay(Color.white.opacity(0.08))
+                tile
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .background(panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+            )
+            .frame(minWidth: 320, minHeight: 360)
         }
-        .background(panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-        )
-        .frame(minWidth: 320, minHeight: 360)
     }
 
     // MARK: Title bar

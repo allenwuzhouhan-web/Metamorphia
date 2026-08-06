@@ -21,6 +21,7 @@
  */
 
 import SwiftUI
+import AppKit
 import Defaults
 import Lottie
 import Foundation
@@ -701,13 +702,16 @@ struct NoteItem: Codable, Identifiable, Defaults.Serializable, Hashable {
     var colorIndex: Int // 0: Yellow, 1: Blue, 2: Red, 3: Green
     var isPinned: Bool = false
     var imageFileName: String? = nil // Store filename instead of raw data
-    
+    /// Sidecar RTF mirroring `content` with character styling (highlights).
+    /// `content` stays the plain-text source of truth for search and previews.
+    var rtfFileName: String? = nil
+
     // Internal property for migration
     private enum CodingKeys: String, CodingKey {
-        case id, title, content, creationDate, colorIndex, isPinned, imageFileName, imageData
+        case id, title, content, creationDate, colorIndex, isPinned, imageFileName, imageData, rtfFileName
     }
-    
-    init(id: UUID = UUID(), title: String, content: String, creationDate: Date, colorIndex: Int, isPinned: Bool = false, imageFileName: String? = nil) {
+
+    init(id: UUID = UUID(), title: String, content: String, creationDate: Date, colorIndex: Int, isPinned: Bool = false, imageFileName: String? = nil, rtfFileName: String? = nil) {
         self.id = id
         self.title = title
         self.content = content
@@ -715,8 +719,9 @@ struct NoteItem: Codable, Identifiable, Defaults.Serializable, Hashable {
         self.colorIndex = colorIndex
         self.isPinned = isPinned
         self.imageFileName = imageFileName
+        self.rtfFileName = rtfFileName
     }
-    
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -725,7 +730,8 @@ struct NoteItem: Codable, Identifiable, Defaults.Serializable, Hashable {
         creationDate = try container.decode(Date.self, forKey: .creationDate)
         colorIndex = try container.decode(Int.self, forKey: .colorIndex)
         isPinned = try container.decode(Bool.self, forKey: .isPinned)
-        
+        rtfFileName = try container.decodeIfPresent(String.self, forKey: .rtfFileName)
+
         // Migration logic: if imageData exists but imageFileName doesn't, save it to disk
         if let data = try container.decodeIfPresent(Data.self, forKey: .imageData) {
             let fileName = "note_image_\(id.uuidString).png"
@@ -736,7 +742,7 @@ struct NoteItem: Codable, Identifiable, Defaults.Serializable, Hashable {
             imageFileName = try container.decodeIfPresent(String.self, forKey: .imageFileName)
         }
     }
-    
+
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
@@ -746,9 +752,40 @@ struct NoteItem: Codable, Identifiable, Defaults.Serializable, Hashable {
         try container.encode(colorIndex, forKey: .colorIndex)
         try container.encode(isPinned, forKey: .isPinned)
         try container.encode(imageFileName, forKey: .imageFileName)
+        try container.encode(rtfFileName, forKey: .rtfFileName)
     }
-    
+
     static let colors: [Color] = [.yellow, .blue, .red, .green, .purple, .orange]
+
+    /// Sticky-paper rendition of each note color: the paper body and the darker
+    /// same-hue strip along its top edge, matching the native Stickies palette.
+    /// Indexed in step with `colors` (red reads as pink paper).
+    static let paperColors: [Color] = [
+        Color(red: 1.00, green: 0.965, blue: 0.639), // yellow
+        Color(red: 0.851, green: 0.933, blue: 1.00), // blue
+        Color(red: 1.00, green: 0.871, blue: 0.890), // pink (red)
+        Color(red: 0.875, green: 0.973, blue: 0.788), // green
+        Color(red: 0.914, green: 0.882, blue: 1.00), // purple
+        Color(red: 1.00, green: 0.898, blue: 0.769)  // orange
+    ]
+    static let stripColors: [Color] = [
+        Color(red: 0.949, green: 0.890, blue: 0.482),
+        Color(red: 0.737, green: 0.875, blue: 0.969),
+        Color(red: 0.965, green: 0.776, blue: 0.808),
+        Color(red: 0.784, green: 0.925, blue: 0.651),
+        Color(red: 0.839, green: 0.788, blue: 0.965),
+        Color(red: 0.965, green: 0.816, blue: 0.627)
+    ]
+
+    var paperColor: Color {
+        let index = (0..<NoteItem.paperColors.count).contains(colorIndex) ? colorIndex : 0
+        return NoteItem.paperColors[index]
+    }
+
+    var stripColor: Color {
+        let index = (0..<NoteItem.stripColors.count).contains(colorIndex) ? colorIndex : 0
+        return NoteItem.stripColors[index]
+    }
     
     // Directory for storing note image files
     static let noteImageDataDirectory: URL = {
@@ -770,6 +807,27 @@ struct NoteItem: Codable, Identifiable, Defaults.Serializable, Hashable {
         guard let fileName = imageFileName else { return nil }
         let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
         return try? Data(contentsOf: fileURL)
+    }
+
+    /// The styled body from the RTF sidecar, or nil when the note predates
+    /// styling or the sidecar no longer matches `content` (plain text wins).
+    func getStyledText() -> NSAttributedString? {
+        guard let fileName = rtfFileName else { return nil }
+        let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
+        guard let data = try? Data(contentsOf: fileURL),
+              let styled = NSAttributedString(rtf: data, documentAttributes: nil),
+              // Newline-insensitive: the RTF round trip rewrites CRLF as LF,
+              // and an exact check would silently discard valid highlights.
+              styled.string.newlineNormalized == content.newlineNormalized else { return nil }
+        return styled
+    }
+
+    /// Remove every on-disk sidecar (image, RTF) belonging to this note.
+    func removeSidecarFiles() {
+        for fileName in [imageFileName, rtfFileName].compactMap({ $0 }) {
+            let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
+            try? FileManager.default.removeItem(at: fileURL)
+        }
     }
 }
 
