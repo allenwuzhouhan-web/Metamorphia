@@ -200,6 +200,8 @@ public final class PerceptionPipeline: @unchecked Sendable {
         let scaleFactor = Int(NSScreen.main?.backingScaleFactor ?? 2)
         let frontAppSnapshot = NSWorkspace.shared.frontmostApplication
         let frontPid: pid_t = frontAppSnapshot?.processIdentifier ?? 0
+        // Own-process AX traversal traps off-main — see TemporalState.detect().
+        let ownPid: pid_t = ProcessInfo.processInfo.processIdentifier
 
         // MARK: Phase A — independent subtasks run in parallel.
         //
@@ -221,7 +223,7 @@ public final class PerceptionPipeline: @unchecked Sendable {
                         name.contains(normalizedFilter) ||
                         normalizedFilter.contains(name)
                 }
-                guard let app = targetApp else { return nil }
+                guard let app = targetApp, app.processIdentifier != ownPid else { return nil }
                 return AXReader.readApp(
                     pid: app.processIdentifier,
                     name: app.localizedName ?? filter,
@@ -277,7 +279,7 @@ public final class PerceptionPipeline: @unchecked Sendable {
         // calling thread. If the AX result later reports a different pid (app
         // switched mid-capture), we re-run the read for that pid.
         async let menusOptimisticTask: PhaseAResult<[MenuItem]> = Self.runPhase {
-            guard frontPid > 0 else { return [] }
+            guard frontPid > 0, frontPid != ownPid else { return [] }
             return MenuBarReader.readMenuBar(pid: frontPid)
         }
 
@@ -605,6 +607,8 @@ public final class PerceptionPipeline: @unchecked Sendable {
         // Snapshot NSScreen values on calling thread (same as the full capture).
         let frontAppSnapshot = NSWorkspace.shared.frontmostApplication
         let frontPid: pid_t = frontAppSnapshot?.processIdentifier ?? 0
+        // Own-process AX traversal traps off-main — see TemporalState.detect().
+        let ownPid: pid_t = ProcessInfo.processInfo.processIdentifier
 
         // Run only the requested phase-A subtasks in parallel.
         // Each task is guarded by a lane-membership check; non-requested tasks
@@ -638,7 +642,7 @@ public final class PerceptionPipeline: @unchecked Sendable {
 
         async let menusTask: PhaseAResult<[MenuItem]?> = Self.runPhase {
             guard lanes.contains(.menus) else { return nil }
-            guard frontPid > 0 else { return [] }
+            guard frontPid > 0, frontPid != ownPid else { return [] }
             return MenuBarReader.readMenuBar(pid: frontPid)
         }
 

@@ -54,7 +54,12 @@ public enum TemporalState {
 
     /// Detect temporal states from the frontmost app's AX tree.
     public static func detect() -> TemporalInfo {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+        // Never traverse our own process: AX requests against our own pid are
+        // served in-process on the calling thread, and SwiftUI's accessibility
+        // bridge asserts the main actor — walking our own windows from the
+        // perception queue crashes with dispatch_assert_queue_fail.
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return TemporalInfo(progressIndicators: [], isBusy: false, busyApp: nil, shouldWait: false, summary: nil)
         }
 

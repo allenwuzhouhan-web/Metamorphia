@@ -41,7 +41,9 @@ public enum NavigationContext {
 
     /// Build navigation from raw AX tree (more detailed than ScreenElement-based).
     public static func buildFromAX() -> [String]? {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return nil }
+        // Own-process AX traversal traps off-main — see TemporalState.detect().
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
         let appName = frontApp.localizedName ?? "Unknown"
         let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
 

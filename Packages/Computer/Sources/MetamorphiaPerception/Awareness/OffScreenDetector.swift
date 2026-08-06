@@ -57,7 +57,9 @@ public enum OffScreenDetector {
 
     /// Detect off-screen content from the current AX tree of the frontmost app.
     public static func detect() -> OffScreenInfo {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+        // Own-process AX traversal traps off-main — see TemporalState.detect().
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return OffScreenInfo(scrollAreas: [], totalHiddenItems: 0, hint: nil)
         }
 

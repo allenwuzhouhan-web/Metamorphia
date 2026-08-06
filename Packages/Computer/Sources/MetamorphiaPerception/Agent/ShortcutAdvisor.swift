@@ -41,7 +41,9 @@ public enum ShortcutAdvisor {
 
     /// Discover all keyboard shortcuts from the frontmost app's menu bar.
     public static func discoverShortcuts() -> [Shortcut] {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return [] }
+        // Our own menus are never the user's app — skip our own process.
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return [] }
         let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
 
         // Get the menu bar

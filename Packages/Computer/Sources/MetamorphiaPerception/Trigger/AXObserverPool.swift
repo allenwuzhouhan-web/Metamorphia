@@ -214,6 +214,9 @@ public final class AXObserverPool: @unchecked Sendable {
     @discardableResult
     public func attach(pid: pid_t, bundleID: String?) -> Handle? {
         guard AXIsProcessTrusted() else { return nil }
+        // Never observe our own process — our own UI would feed the trigger
+        // loop, and own-process AX traversal traps off-main (TemporalState.detect()).
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }
 
         // Idempotency: return existing Handle if already attached. Also clear any
         // stale pending-detach for this pid — a fresh attach intent supersedes a

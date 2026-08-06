@@ -427,6 +427,9 @@ public final class ScreenHarvest: @unchecked Sendable {
     }
 
     private func capture(pid: pid_t, bundleID: String?, appName: String) async {
+        // Own-process AX traversal traps off-main — see TemporalState.detect().
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return }
+
         // Re-check runtime state under lock.
         lock.lock()
         let running = isRunning

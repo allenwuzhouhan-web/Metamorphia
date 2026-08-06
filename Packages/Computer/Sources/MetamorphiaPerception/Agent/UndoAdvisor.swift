@@ -51,7 +51,9 @@ public enum UndoAdvisor {
 
     /// Check the current undo/redo state by querying the Edit menu.
     public static func checkUndoState() -> UndoState {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+        // Our own menus are never the user's app — skip our own process.
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return UndoState(canUndo: false, undoLabel: nil, canRedo: false, redoLabel: nil, shortcut: nil)
         }
 
